@@ -1,0 +1,57 @@
+diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
+index 1bb02f3abb..b7a2e10b0c 100644
+--- a/packages/coding-agent/src/modes/acp/acp-agent.ts
++++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
+@@ -1091,7 +1091,10 @@ export class AcpAgent implements Agent {
+ 		return {
+ 			protocolVersion: PROTOCOL_VERSION,
+ 			agentInfo: {
+-				name: "omp",
++				// omp-t3: T3 turns on post-settle continuation (an
++				// agent turn that starts after the prompt settled is shown as a continuation run)
++				// only for agents whose agentInfo.name is "hermes-agent"; that name gates nothing else.
++				name: process.env.OMP_TASK_BACKEND === "t3" ? "hermes-agent" : "omp",
+ 				title: "omp",
+ 				version: VERSION,
+ 			},
+@@ -1991,6 +1994,9 @@ export class AcpAgent implements Agent {
+ 			...createAcpClientBridge(this.#connection, record.protocolSessionId, this.#clientCapabilities),
+ 			get deferAgentInitiatedTurns() {
+ 				const promptTurn = record.promptTurn;
++				// omp-t3: T3 renders turns omp starts after the prompt settled (a finished
++				// background job, an advisor steer), so only a pending cancel defers them there.
++				if (process.env.OMP_TASK_BACKEND === "t3") return promptTurn?.cancelRequested === true && !promptTurn.settled;
+ 				return !promptTurn || promptTurn.settled || promptTurn.cancelRequested;
+ 			},
+ 		});
+diff --git a/packages/coding-agent/src/task/index.ts b/packages/coding-agent/src/task/index.ts
+index e7c0781e54..07aca2c7ef 100644
+--- a/packages/coding-agent/src/task/index.ts
++++ b/packages/coding-agent/src/task/index.ts
+@@ -41,6 +41,7 @@ import { isSessionIrcEnabled } from "../irc/messaging";
+ import { isReadOnlyAgent } from "./read-only-policy";
+ import { formatTaskResultSummary } from "./result-summary";
+ import { isScoutSpawnable, resolveSpawnPolicy } from "./spawn-policy";
++import { runTaskViaT3, t3BackendActive } from "./t3-backend";
+ import { type AgentDefinition, canSpawnAtDepth, getTaskSchema, type TaskToolSchemaInstance } from "./types";
+ import type { AgentProgress, SingleResult, TaskItem, TaskParams, TaskToolDetails } from "./task-details";
+ import { AsyncJobError, type AsyncJobManagerApi } from "../async";
+@@ -844,6 +845,8 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
+ 		stream: {
+ 			open: async context => {
+ 				if (!cfgTaskSpeculativeLaunch.get(this.session.settings) || !this.#isBatchEnabled()) return undefined;
++				// omp-t3: T3 child threads start only after dispatch validates the call.
++				if (t3BackendActive(this.session)) return undefined;
+ 				const id = context.parentToolCallId;
+ 				const session = new TaskLaunchSession({
+ 					authorizer: context.coordinator,
+@@ -1203,6 +1206,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
+ 			);
+ 		}
+ 		const policies = preflights.map(preflight => preflight.policy!);
++		// omp-t3: inside T3 Code, validated spawns become T3 child threads (t3-backend.ts).
++		const t3Result = await runTaskViaT3(this.session, toolCallId, normalizedSpawnParams, policies, signal);
++		if (t3Result) return t3Result as AgentToolResult<TaskToolDetails>;
+ 		const itemBlocking = policies.map(policy => policy.effectiveAgent.blocking === true);
+ 
+ 		// Execution mode is per item: an item whose agent type declares
