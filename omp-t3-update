@@ -76,7 +76,8 @@ grep -q 'hermes-agent' "$pkg/src/modes/acp/acp-agent.ts" || die "wake change mis
 old=""
 if [ -e "$prefix" ]; then old="$root/.old-$version-$$"; mv "$prefix" "$old"; fi
 mv "$stage" "$prefix"
-ln -sfn "$prefix" "$root/.current-$$" && mv -f "$root/.current-$$" "$root/current"
+# -n replaces the link itself instead of following it into the directory it points at.
+ln -sfn "$prefix" "$root/current"
 [ -n "$old" ] && rm -rf "$old"
 
 mkdir -p "$HOME/.local/bin"
@@ -89,17 +90,24 @@ launcher="$HOME/.local/bin/omp-t3"
 chmod 755 "$launcher.tmp"
 mv -f "$launcher.tmp" "$launcher"
 
-# Keep the active install plus the newest $keep other version directories. Only names that match
-# the version pattern (digits, dots, one letter/digit suffix) are listed, so `ls` output is safe.
-pruned=""
-seen=0
-# shellcheck disable=SC2010
-while IFS= read -r name; do
-  seen=$((seen + 1))
-  [ "$seen" -le "$keep" ] && continue
-  rm -rf "${root:?}/$name"
-  pruned="$pruned$name"$'\n'
-done < <(cd "$root" && ls -1t | grep -E "$version_re" | grep -vxF "$version" || true)
+# Keep the active install plus the newest $keep other version directories. Only real directories
+# (not links or files) whose names are omp versions count; anything else in the root is left alone.
+pruned="$(OMP_T3_ROOT_DIR="$root" OMP_T3_ACTIVE="$version" OMP_T3_KEEP="$keep" OMP_T3_RE="$version_re" "$bun_bin" -e '
+const { readdirSync, lstatSync, rmSync } = require("node:fs");
+const { join } = require("node:path");
+const { OMP_T3_ROOT_DIR: root, OMP_T3_ACTIVE: active, OMP_T3_KEEP: keep, OMP_T3_RE: re } = process.env;
+const pattern = new RegExp(re);
+const old = readdirSync(root)
+	.filter(name => name !== active && pattern.test(name))
+	.map(name => ({ name, stat: lstatSync(join(root, name)) }))
+	.filter(entry => entry.stat.isDirectory())
+	.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs)
+	.slice(Number(keep));
+for (const entry of old) {
+	rmSync(join(root, entry.name), { recursive: true, force: true });
+	console.log(entry.name);
+}
+')"
 
 log "omp-t3 $version ready ($prefix)"
 if [ "$json" = 1 ]; then

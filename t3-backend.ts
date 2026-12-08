@@ -101,14 +101,19 @@ export async function runTaskViaT3(
 	const needsNative = spawns.some((spawn, index) => {
 		const policy = policies[index]!;
 		const agent = policy.effectiveAgent;
+		const selector = policy.modelOverride?.[0] ?? agent.model?.[0];
 		return (
 			policy.structured ||
 			policy.isIsolated ||
+			policy.perCallModelGrants !== undefined ||
+			policy.effort !== undefined ||
 			agent.blocking === true ||
-			(agent.tools?.length ?? 0) > 0 ||
+			agent.tools !== undefined ||
+			Array.isArray(agent.spawns) ||
 			(Array.isArray(spawn.tools) && spawn.tools.length > 0) ||
 			(Array.isArray(spawn.steps) && spawn.steps.length > 0) ||
-			(policy.modelOverride?.[0] ?? agent.model?.[0] ?? "").includes("@")
+			// A role, glob or upstream-pinned selector would silently become the parent's model in T3.
+			(selector !== undefined && modelTarget(session, selector).model === undefined)
 		);
 	});
 	if (needsNative) return undefined;
@@ -137,7 +142,11 @@ export async function runTaskViaT3(
 			);
 			if (hook?.block) return { label, outcome: { error: hook.reason ?? "Subagent spawn blocked by extension." } };
 			const routed = hook?.model === undefined ? [] : resolveConfiguredModelPatterns(hook.model, session.settings);
-			const { model, thinking } = modelTarget(session, routed[0] ?? policy.modelOverride?.[0] ?? agent.model?.[0]);
+			const routedTarget = routed.map(candidate => modelTarget(session, candidate)).find(candidate => candidate.model);
+			if (routed.length > 0 && !routedTarget) {
+				return { label, outcome: { error: `An extension routed this spawn to ${routed.join(", ")}, which T3 cannot run.` } };
+			}
+			const { model, thinking } = routedTarget ?? modelTarget(session, policy.modelOverride?.[0] ?? agent.model?.[0]);
 			// Without a provider or model, T3 starts the child on the parent's provider and model.
 			const target: Record<string, unknown> = {};
 			if (process.env.OMP_T3_TASK_PROVIDER) target.providerInstanceId = process.env.OMP_T3_TASK_PROVIDER;
