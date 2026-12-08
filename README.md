@@ -12,8 +12,9 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 | File | What it is |
 |---|---|
 | `t3-backend.ts` | The subagent backend. Copied into omp as `src/task/t3-backend.ts`. |
-| `omp-t3.patch` | About 15 changed lines in `src/task/index.ts` and `src/modes/acp/acp-agent.ts`. |
+| `omp-t3.patch` | About 35 changed lines in `src/task/index.ts` and `src/modes/acp/acp-agent.ts`. |
 | `omp-t3-update` | Installs omp from npm at a given version, applies the patch, copies the backend, checks that it starts, and writes the launcher. |
+| `test/acp-late-tool-updates.ts` | ACP harness for the steer case in "Background jobs and steering"; costs one cheap model call per prompt. |
 
 ## Install
 
@@ -25,7 +26,7 @@ git clone https://github.com/safzanpirani/omp-t3 ~/omp-t3
 ~/omp-t3/omp-t3-update --version 19.4.9  # or a specific one
 ```
 
-This builds the patched omp in a staging directory, checks that it starts, then installs it as `~/.local/opt/omp-t3/<version>`, points `~/.local/opt/omp-t3/current` at it and writes `~/.local/bin/omp-t3`. A failed build leaves the installed one in place. Set `OMP_T3_ROOT` to install somewhere else.
+This builds the patched omp in a staging directory, checks that it starts, then installs it as `~/.local/opt/omp-t3/<version>`, points `~/.local/opt/omp-t3/current` at it and writes `~/.local/bin/omp-t3`. A failed build leaves the installed one in place. Set `OMP_T3_ROOT` to install somewhere else and `OMP_T3_LAUNCHER` to write the launcher elsewhere (a throwaway test install sets both).
 
 Then add omp to T3 as a local ACP agent: Settings, Providers, add an ACP agent with the absolute path of the launcher (for example `/Users/you/.local/bin/omp-t3`; T3 starts it without a shell, so `~` is not expanded) and the arguments `acp --model <provider/model>`. In `~/.t3/userdata/settings.json` that is a provider instance with `"driver": "acpRegistry"`, `"source": "local"`, `"commandPath"` and `"commandArgs"`.
 
@@ -54,11 +55,17 @@ T3 cannot enforce everything omp's native subagents do, so some calls stay with 
 
 Over ACP, omp defers any turn it would start after the client's prompt has settled, because most ACP clients cannot show it. T3 can show such turns, but its ACP driver only turns that on for a few agents that it recognizes by the `agentInfo.name` they report. The patch makes omp report `hermes-agent` when `OMP_TASK_BACKEND=t3` is set, and stops deferring those turns unless a cancel is pending. In T3's driver that name only enables post-settle continuation and background-work handling. If a T3 release changes the check, look for `enablePostSettleContinuation` in T3's server bundle.
 
+## Background jobs and steering
+
+omp keeps a client prompt open while its run waits on its own background work (an async `bash` job, a native subagent), so T3 shows the thread as working and a message you send then is a steer: T3 cancels the open prompt, starts a new attempt of the same run and folds the earlier attempt as "Superseded attempt" (expand it to read the reply).
+
+A background job keeps sending updates for the tool call that started it. T3 moves a tool item onto whichever attempt sends its update, so after a steer the old item moved into the new attempt, and T3 drew that attempt's fold at the old item's place higher up the thread: the new attempt's reply looked gone. The patch sends a tool call's updates only during the prompt that started it, so every attempt keeps its own items. `test/acp-late-tool-updates.ts` checks this over ACP: `bun test/acp-late-tool-updates.ts <launcher>` exits 0 when no update of an earlier prompt's tool call reaches a later prompt.
+
 ## After an omp release
 
 Run `omp-t3-update` again. New T3 threads use the new build; threads already running keep their process until it restarts.
 
-If it exits with code 2, the patch no longer applies. It has five short hunks: in `src/task/index.ts` an import, a `t3BackendActive` check at the top of the speculative launch `open`, and a call to `runTaskViaT3` in `TaskTool.#dispatch` right after the policy preflight; in `src/modes/acp/acp-agent.ts` the `agentInfo.name` and the `deferAgentInitiatedTurns` getter. Re-apply them in a checkout of omp at the new release tag and regenerate the patch from the repo root with `git diff v<version> -- packages/coding-agent/src/task/index.ts packages/coding-agent/src/modes/acp/acp-agent.ts > omp-t3.patch`, which keeps the `packages/coding-agent/` prefix that `patch -p3` expects.
+If it exits with code 2, the patch no longer applies. Its short hunks: in `src/task/index.ts` an import, a `t3BackendActive` check at the top of the speculative launch `open`, and a call to `runTaskViaT3` in `TaskTool.#dispatch` right after the policy preflight; in `src/modes/acp/acp-agent.ts` the `agentInfo.name`, the `deferAgentInitiatedTurns` getter, a `toolCallIds` set on `PromptTurnState` (filled where `prompt()` creates the turn) and the tool-call filter at the top of `#handlePromptEvent`. Re-apply them in a checkout of omp at the new release tag and regenerate the patch from the repo root with `git diff v<version> -- packages/coding-agent/src/task/index.ts packages/coding-agent/src/modes/acp/acp-agent.ts > omp-t3.patch`, which keeps the `packages/coding-agent/` prefix that `patch -p3` expects.
 
 ## Limits
 

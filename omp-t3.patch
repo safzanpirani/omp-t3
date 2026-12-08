@@ -1,8 +1,21 @@
 diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
-index 1bb02f3abb..b7a2e10b0c 100644
+index 1bb02f3..c978c24 100644
 --- a/packages/coding-agent/src/modes/acp/acp-agent.ts
 +++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
-@@ -1091,7 +1091,10 @@ export class AcpAgent implements Agent {
+@@ -235,6 +235,12 @@ type PromptTurnState = {
+ 	resolve: (value: PromptResponse) => void;
+ 	reject: (reason?: unknown) => void;
+ 	promise: Promise<PromptResponse>;
++	/**
++	 * omp-t3: tool calls this turn started. A background job (async `bash`, `eval` job) keeps
++	 * sending updates for the tool call that started it after that call's turn ended; T3 moves
++	 * a tool item onto whichever run attempt sends its update, so the item leaves its turn.
++	 */
++	toolCallIds: Set<string>;
+ };
+ 
+ /**
+@@ -1091,7 +1097,10 @@ export class AcpAgent implements Agent {
  		return {
  			protocolVersion: PROTOCOL_VERSION,
  			agentInfo: {
@@ -14,7 +27,15 @@ index 1bb02f3abb..b7a2e10b0c 100644
  				title: "omp",
  				version: VERSION,
  			},
-@@ -1991,6 +1994,9 @@ export class AcpAgent implements Agent {
+@@ -1333,6 +1342,7 @@ export class AcpAgent implements Agent {
+ 					resolve: pendingPrompt.resolve,
+ 					reject: pendingPrompt.reject,
+ 					promise: pendingPrompt.promise,
++					toolCallIds: new Set(),
+ 				};
+ 
+ 				record.promptTurn.unsubscribe = record.session.subscribe(event => {
+@@ -1991,6 +2001,9 @@ export class AcpAgent implements Agent {
  			...createAcpClientBridge(this.#connection, record.protocolSessionId, this.#clientCapabilities),
  			get deferAgentInitiatedTurns() {
  				const promptTurn = record.promptTurn;
@@ -24,8 +45,28 @@ index 1bb02f3abb..b7a2e10b0c 100644
  				return !promptTurn || promptTurn.settled || promptTurn.cancelRequested;
  			},
  		});
+@@ -2156,6 +2169,19 @@ export class AcpAgent implements Agent {
+ 			return;
+ 		}
+ 
++		if (event.type === "tool_execution_start") promptTurn.toolCallIds.add(event.toolCallId);
++		if (
++			process.env.OMP_TASK_BACKEND === "t3" &&
++			(event.type === "tool_execution_update" || event.type === "tool_execution_end") &&
++			!promptTurn.toolCallIds.has(event.toolCallId)
++		) {
++			// omp-t3: an update for an earlier turn's tool call (a background job that outlived
++			// its turn) would pull that tool item, and with it the turn's anchor, into this run
++			// attempt; T3 then folds a superseded attempt at the old item's place and its reply
++			// vanishes from view. The job's result still reaches the model as a follow-up.
++			if (event.type === "tool_execution_end") record.toolArgsById.delete(event.toolCallId);
++			return;
++		}
+ 		if (event.type === "tool_execution_start" || event.type === "tool_execution_update") {
+ 			record.toolArgsById.set(event.toolCallId, event.args);
+ 		}
 diff --git a/packages/coding-agent/src/task/index.ts b/packages/coding-agent/src/task/index.ts
-index e7c0781e54..07aca2c7ef 100644
+index e7c0781..ba2f62b 100644
 --- a/packages/coding-agent/src/task/index.ts
 +++ b/packages/coding-agent/src/task/index.ts
 @@ -41,6 +41,7 @@ import { isSessionIrcEnabled } from "../irc/messaging";
