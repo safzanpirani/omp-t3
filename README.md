@@ -63,6 +63,8 @@ If it exits with code 2, the patch no longer applies. It has five short hunks: i
 ## Limits
 
 - T3 child threads are not omp jobs, so the status line, `wait` and `proc://` do not list them. T3's subagent view does.
+- A T3 child is a full omp session. It can start subagents of its own even where omp's native depth limit (`task.maxRecursionDepth`, an agent without `spawns`) would stop a native child.
+- A child gets one model. When T3 refuses to start it on the first model candidate, the next one is tried; once it runs, omp's in-session model fallback is the child's own.
 - ACP does not carry omp's terminal UI: no status line, charts or diagrams, no `out://` or `cfg://` URLs, no `/btw` or plan mode, and no tmux or Herdr panes.
 - ACP sessions skip the MCP servers configured under `~/.omp`. omp 19.4.3 and later can load named ones back with `mcp.acpServers` in `config.yml`.
 

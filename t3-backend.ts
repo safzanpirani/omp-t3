@@ -101,7 +101,7 @@ export async function runTaskViaT3(
 	const needsNative = spawns.some((spawn, index) => {
 		const policy = policies[index]!;
 		const agent = policy.effectiveAgent;
-		const selector = policy.modelOverride?.[0] ?? agent.model?.[0];
+		const selectors = policy.modelOverride ?? agent.model ?? [];
 		return (
 			policy.structured ||
 			policy.isIsolated ||
@@ -112,8 +112,8 @@ export async function runTaskViaT3(
 			Array.isArray(agent.spawns) ||
 			(Array.isArray(spawn.tools) && spawn.tools.length > 0) ||
 			(Array.isArray(spawn.steps) && spawn.steps.length > 0) ||
-			// A role, glob or upstream-pinned selector would silently become the parent's model in T3.
-			(selector !== undefined && modelTarget(session, selector).model === undefined)
+			// A role, glob or upstream-pinned candidate would be silently dropped in T3.
+			selectors.some(selector => modelTarget(session, selector).model === undefined)
 		);
 	});
 	if (needsNative) return undefined;
@@ -142,17 +142,14 @@ export async function runTaskViaT3(
 			);
 			if (hook?.block) return { label, outcome: { error: hook.reason ?? "Subagent spawn blocked by extension." } };
 			const routed = hook?.model === undefined ? [] : resolveConfiguredModelPatterns(hook.model, session.settings);
-			const routedTarget = routed.map(candidate => modelTarget(session, candidate)).find(candidate => candidate.model);
-			if (routed.length > 0 && !routedTarget) {
+			const routedTargets = routed.map(candidate => modelTarget(session, candidate)).filter(candidate => candidate.model);
+			if (routed.length > 0 && routedTargets.length === 0) {
 				return { label, outcome: { error: `An extension routed this spawn to ${routed.join(", ")}, which T3 cannot run.` } };
 			}
-			const { model, thinking } = routedTarget ?? modelTarget(session, policy.modelOverride?.[0] ?? agent.model?.[0]);
-			// Without a provider or model, T3 starts the child on the parent's provider and model.
-			const target: Record<string, unknown> = {};
-			if (process.env.OMP_T3_TASK_PROVIDER) target.providerInstanceId = process.env.OMP_T3_TASK_PROVIDER;
-			if (model) target.model = model;
-			const level = thinking ?? (agent.thinkingLevel && agent.thinkingLevel !== "auto" ? String(agent.thinkingLevel) : undefined);
-			if (level) target.options = { thinking: level };
+			// Model candidates in omp's fallback order; with none, T3 uses the parent's provider and model.
+			const candidates: { model?: string; thinking?: string }[] =
+				routed.length > 0 ? routedTargets : (policy.modelOverride ?? agent.model ?? []).map(selector => modelTarget(session, selector));
+			if (candidates.length === 0) candidates.push({});
 			// The child is a full omp thread with omp's own task-agent prompt and AGENTS.md. Only an
 			// agent prompt that differs from that generic one adds information.
 			const generic = policy.discovery.agents.find(candidate => candidate.name === "task")?.systemPrompt?.trim();
@@ -162,23 +159,37 @@ export async function runTaskViaT3(
 			if (spawn.context?.trim()) parts.push(spawn.context.trim());
 			if (spawn.task?.trim()) parts.push(spawn.task.trim());
 			if (spawn.solutionSpace?.trim()) parts.push(`Solution space: ${spawn.solutionSpace.trim()}`);
-			try {
-				const result = await delegate.execute(
-					`${toolCallId}-t3-${index}`,
-					{
-						task: parts.join("\n\n"),
-						...(Object.keys(target).length > 0 ? { target } : {}),
-						title: label,
-						role: /review/i.test(policy.agentName) ? "review" : "general",
-						mode: "async",
-						clientRequestId: `omp-task-${toolCallId}-${index}`,
-					} as never,
-					signal,
-				);
-				return { label, outcome: parseResult(result) };
-			} catch (error) {
-				return { label, outcome: { error: error instanceof Error ? error.message : String(error) } };
+			let outcome: DelegateResult = { error: "no model candidate" };
+			// Try the next candidate only when T3 refused to start the child (no taskId), so a child
+			// that did start is never duplicated.
+			for (const [attempt, { model, thinking }] of candidates.entries()) {
+				const target: Record<string, unknown> = {};
+				if (process.env.OMP_T3_TASK_PROVIDER) target.providerInstanceId = process.env.OMP_T3_TASK_PROVIDER;
+				if (model) target.model = model;
+				const level = thinking ?? (agent.thinkingLevel && agent.thinkingLevel !== "auto" ? String(agent.thinkingLevel) : undefined);
+				if (level) target.options = { thinking: level };
+				try {
+					const result = await delegate.execute(
+						`${toolCallId}-t3-${index}-${attempt}`,
+						{
+							task: parts.join("\n\n"),
+							...(Object.keys(target).length > 0 ? { target } : {}),
+							title: label,
+							role: /review/i.test(policy.agentName) ? "review" : "general",
+							mode: "async",
+							clientRequestId: `omp-task-${toolCallId}-${index}-${attempt}`,
+						} as never,
+						signal,
+					);
+					outcome = parseResult(result);
+				} catch (error) {
+					// A transport error may have started the child anyway: never retry it.
+					outcome = { error: error instanceof Error ? error.message : String(error) };
+					break;
+				}
+				if (outcome.taskId || signal?.aborted) break;
 			}
+			return { label, outcome };
 		}),
 	);
 
