@@ -1,21 +1,16 @@
 diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
-index 1bb02f3..c978c24 100644
+index 1bb02f3..94f8d1c 100644
 --- a/packages/coding-agent/src/modes/acp/acp-agent.ts
 +++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
-@@ -235,6 +235,12 @@ type PromptTurnState = {
- 	resolve: (value: PromptResponse) => void;
- 	reject: (reason?: unknown) => void;
- 	promise: Promise<PromptResponse>;
-+	/**
-+	 * omp-t3: tool calls this turn started. A background job (async `bash`, `eval` job) keeps
-+	 * sending updates for the tool call that started it after that call's turn ended; T3 moves
-+	 * a tool item onto whichever run attempt sends its update, so the item leaves its turn.
-+	 */
-+	toolCallIds: Set<string>;
- };
- 
- /**
-@@ -1091,7 +1097,10 @@ export class AcpAgent implements Agent {
+@@ -117,6 +117,7 @@ import {
+ 	mapAgentSessionEventToAcpSessionUpdates,
+ 	normalizeReplayToolArguments,
+ } from "./acp-event-mapper";
++import { t3ToolCallBridge, t3ToolCalls } from "./t3-tool-calls";
+ import { ACP_TERMINAL_AUTH_FLAG } from "./terminal-auth";
+ import { cfgDisabledExtensions, cfgExtensions } from "../../extensibility/settings";
+ import {
+@@ -1091,7 +1092,10 @@ export class AcpAgent implements Agent {
  		return {
  			protocolVersion: PROTOCOL_VERSION,
  			agentInfo: {
@@ -27,16 +22,16 @@ index 1bb02f3..c978c24 100644
  				title: "omp",
  				version: VERSION,
  			},
-@@ -1333,6 +1342,7 @@ export class AcpAgent implements Agent {
- 					resolve: pendingPrompt.resolve,
- 					reject: pendingPrompt.reject,
- 					promise: pendingPrompt.promise,
-+					toolCallIds: new Set(),
- 				};
- 
- 				record.promptTurn.unsubscribe = record.session.subscribe(event => {
-@@ -1991,6 +2001,9 @@ export class AcpAgent implements Agent {
- 			...createAcpClientBridge(this.#connection, record.protocolSessionId, this.#clientCapabilities),
+@@ -1987,10 +1991,16 @@ export class AcpAgent implements Agent {
+ 		const record = this.#createManagedSessionRecord(session, setToolUIContext, protocolSessionId);
+ 		// Registered before extensions start: a `session_start` handler can already replace the durable session.
+ 		session.registerSessionChangeCallback(() => this.#rememberHandleSession(record));
++		const acpBridge = createAcpClientBridge(this.#connection, record.protocolSessionId, this.#clientCapabilities);
+ 		session.setClientBridge({
+-			...createAcpClientBridge(this.#connection, record.protocolSessionId, this.#clientCapabilities),
++			...acpBridge,
++			// omp-t3: permission requests name the same per-call ACP tool id as the tool's row.
++			...t3ToolCallBridge(record, acpBridge, session.sessionManager.getEntries(), () => record.promptTurn),
  			get deferAgentInitiatedTurns() {
  				const promptTurn = record.promptTurn;
 +				// omp-t3: T3 renders turns omp starts after the prompt settled (a finished
@@ -45,26 +40,51 @@ index 1bb02f3..c978c24 100644
  				return !promptTurn || promptTurn.settled || promptTurn.cancelRequested;
  			},
  		});
-@@ -2156,6 +2169,19 @@ export class AcpAgent implements Agent {
+@@ -2156,7 +2166,10 @@ export class AcpAgent implements Agent {
  			return;
  		}
  
-+		if (event.type === "tool_execution_start") promptTurn.toolCallIds.add(event.toolCallId);
-+		if (
-+			process.env.OMP_TASK_BACKEND === "t3" &&
-+			(event.type === "tool_execution_update" || event.type === "tool_execution_end") &&
-+			!promptTurn.toolCallIds.has(event.toolCallId)
-+		) {
-+			// omp-t3: an update for an earlier turn's tool call (a background job that outlived
-+			// its turn) would pull that tool item, and with it the turn's anchor, into this run
-+			// attempt; T3 then folds a superseded attempt at the old item's place and its reply
-+			// vanishes from view. The job's result still reaches the model as a follow-up.
-+			if (event.type === "tool_execution_end") record.toolArgsById.delete(event.toolCallId);
-+			return;
-+		}
- 		if (event.type === "tool_execution_start" || event.type === "tool_execution_update") {
+-		if (event.type === "tool_execution_start" || event.type === "tool_execution_update") {
++		// omp-t3: per-call ACP tool ids; an earlier prompt's tool updates stay off this prompt's rows.
++		const t3Route = t3ToolCalls(record)?.route(promptTurn, event);
++		if (t3Route?.events.length === 0) return;
++		if ((event.type === "tool_execution_start" || event.type === "tool_execution_update") && !t3Route?.late) {
  			record.toolArgsById.set(event.toolCallId, event.args);
  		}
+ 
+@@ -2174,13 +2187,18 @@ export class AcpAgent implements Agent {
+ 			event.type === "message_update" &&
+ 			event.message.role === "assistant" &&
+ 			event.assistantMessageEvent.type === "error";
+-		for (const notification of mapAgentSessionEventToAcpSessionUpdates(event, record.protocolSessionId, {
+-			getMessageId: message => this.#getLiveMessageId(record, message),
+-			getMessageProgress: message => this.#getLiveMessageProgress(record, message),
+-			getToolArgs: toolCallId => record.toolArgsById.get(toolCallId),
++		const mapperOptions = {
++			getMessageId: (message: unknown) => this.#getLiveMessageId(record, message),
++			getMessageProgress: (message: unknown) => this.#getLiveMessageProgress(record, message),
++			// omp-t3: args stay keyed by omp's tool-call id, not the ACP id a routed event carries.
++			getToolArgs: (toolCallId: string) =>
++				record.toolArgsById.get("toolCallId" in event ? event.toolCallId : toolCallId),
+ 			cwd: record.session.sessionManager.getCwd(),
+ 			resolveImageData: resolveImageDataForAcp,
+-		})) {
++		};
++		for (const notification of (t3Route?.events ?? [event]).flatMap(item =>
++			mapAgentSessionEventToAcpSessionUpdates(item, record.protocolSessionId, mapperOptions),
++		)) {
+ 			const delivery = this.#connection.sessionUpdate(notification);
+ 			if (streamedAssistantError) {
+ 				// Resolves true only once the error chunk actually reached the
+@@ -2194,7 +2212,7 @@ export class AcpAgent implements Agent {
+ 			}
+ 			await delivery;
+ 		}
+-		if (event.type === "tool_execution_end") {
++		if (event.type === "tool_execution_end" && !t3Route?.late) {
+ 			record.toolArgsById.delete(event.toolCallId);
+ 		}
+ 		this.#clearLiveAssistantMessageAfterEvent(record, event);
 diff --git a/packages/coding-agent/src/task/index.ts b/packages/coding-agent/src/task/index.ts
 index e7c0781..ba2f62b 100644
 --- a/packages/coding-agent/src/task/index.ts
