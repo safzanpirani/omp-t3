@@ -25,9 +25,9 @@ git clone https://github.com/safzanpirani/omp-t3 ~/omp-t3
 ~/omp-t3/omp-t3-update --version 19.4.9  # or a specific one
 ```
 
-This creates `~/.local/opt/omp-t3/<version>`, points `~/.local/opt/omp-t3/current` at it, and writes `~/.local/bin/omp-t3`. Set `OMP_T3_ROOT` to install somewhere else.
+This builds the patched omp in a staging directory, checks that it starts, then installs it as `~/.local/opt/omp-t3/<version>`, points `~/.local/opt/omp-t3/current` at it and writes `~/.local/bin/omp-t3`. A failed build leaves the installed one in place. Set `OMP_T3_ROOT` to install somewhere else.
 
-Then add omp to T3 as a local ACP agent: Settings, Providers, add an ACP agent with the command `~/.local/bin/omp-t3` and the arguments `acp --model <provider/model>`. In `~/.t3/userdata/settings.json` that is a provider instance with `"driver": "acpRegistry"`, `"source": "local"`, `"commandPath"` and `"commandArgs"`.
+Then add omp to T3 as a local ACP agent: Settings, Providers, add an ACP agent with the absolute path of the launcher (for example `/Users/you/.local/bin/omp-t3`; T3 starts it without a shell, so `~` is not expanded) and the arguments `acp --model <provider/model>`. In `~/.t3/userdata/settings.json` that is a provider instance with `"driver": "acpRegistry"`, `"source": "local"`, `"commandPath"` and `"commandArgs"`.
 
 omp reads its usual config (`~/.omp/agent/config.yml`, `models.yml`, `AGENTS.md`, extensions, skills), so threads behave like your terminal omp.
 
@@ -43,13 +43,12 @@ The result text tells the model that the children are not omp jobs, so it should
 
 How a spawn maps to `delegate_task`:
 
-- Provider instance `acpRegistry_omp`, so each child is an omp thread. Set `OMP_T3_TASK_PROVIDER` if your T3 provider instance has another id.
-- Model: the call's model, else `task.agentModelOverrides`, else the agent file's first concrete model, else T3's default for that provider. A `:high` suffix or the call's `effort` becomes the child's thinking option. T3 rejects models that are not in its catalog, so add every model your agent files name to the provider's custom models in T3.
-- Brief: the agent's own prompt when it differs from omp's generic task agent, then the call's `context`, `task` (or numbered `steps`) and `solutionSpace`.
-- Role: `review` for agents whose name contains "review", `research` for read-only agents, `scout` and `explore`, otherwise `general`. T3 cannot enforce omp's per-agent tool list, so a read-only agent relies on its own prompt.
-- `isolated: true` becomes T3's `worktree` isolation.
+- Provider and model: the child runs on the parent's T3 provider instance, so it is an omp thread like the parent. Set `OMP_T3_TASK_PROVIDER` to a provider instance id to send children elsewhere. The model is the one an extension routes the spawn to, else the call's model, else `task.agentModelOverrides`, else the agent file's first concrete model; with none of these T3 uses the parent's model. A `:high` suffix or the agent's thinking level becomes the child's thinking option. T3 rejects models that are not in its catalog, so add every model your agent files name to the provider's custom models in T3.
+- Extensions get one `before_subagent_spawn` event per child, as for a native spawn, and can block it or change its model.
+- Brief: the agent's own prompt when it differs from omp's generic task agent, then the call's `context`, `task` and `solutionSpace`.
+- Role: `review` for agents whose name contains "review", otherwise `general`.
 
-Some spawns stay with omp's own in-process subagents: agents that return structured output, calls that pass their own tools, and agents that declare `blocking: true`. `agent()` and `workpool` inside `eval` also stay in-process.
+T3 cannot enforce everything omp's native subagents do, so some calls stay with omp's own in-process subagents: agents with a restricted tool list (`scout` and the reviewers ship with one), any call while the parent is in plan mode, agents that return structured output or declare `blocking: true`, calls that pass their own tools or `steps`, `isolated` calls (omp applies or merges their changes itself), and models pinned to an upstream with `@`. One such spawn keeps the whole call native. `agent()` and `workpool` inside `eval` also stay in-process. Native subagents still wake the parent when they finish, through the self-wake below.
 
 ## How the self-wake works
 
@@ -59,7 +58,7 @@ Over ACP, omp defers any turn it would start after the client's prompt has settl
 
 Run `omp-t3-update` again. New T3 threads use the new build; threads already running keep their process until it restarts.
 
-If it exits with code 2, the patch no longer applies. Its four hunks are short: an import and a call to `runTaskViaT3` in `TaskTool.#dispatch` right after the policy preflight, a `t3BackendActive` check at the top of the speculative launch `open`, and the two changes in `acp-agent.ts` (`agentInfo.name` and `deferAgentInitiatedTurns`). Re-apply them to the new source and regenerate the patch with `diff -u`.
+If it exits with code 2, the patch no longer applies. It has five short hunks: in `src/task/index.ts` an import, a `t3BackendActive` check at the top of the speculative launch `open`, and a call to `runTaskViaT3` in `TaskTool.#dispatch` right after the policy preflight; in `src/modes/acp/acp-agent.ts` the `agentInfo.name` and the `deferAgentInitiatedTurns` getter. Re-apply them in a checkout of omp at the new release tag and regenerate the patch from the repo root with `git diff v<version> -- packages/coding-agent/src/task/index.ts packages/coding-agent/src/modes/acp/acp-agent.ts > omp-t3.patch`, which keeps the `packages/coding-agent/` prefix that `patch -p3` expects.
 
 ## Limits
 

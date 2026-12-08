@@ -6,17 +6,21 @@
  * It acts only when OMP_TASK_BACKEND=t3 (set by the omp-t3 launcher) and the session has T3's
  * `delegate_task` MCP tool. Each spawn starts as an asynchronous T3 child thread and the call
  * returns at once; T3 wakes the parent thread when a child finishes or asks a question, and
- * stops the children when the user stops the parent. Spawns T3 cannot carry fall back to omp's
- * native subagents by returning undefined.
+ * stops the children when the user stops the parent.
+ *
+ * T3 cannot enforce everything omp's native subagents do, so those calls stay native (this
+ * function returns undefined and omp runs its own subagents): agents with a restricted tool
+ * list, plan mode, structured output, `blocking` agents, calls with their own tools, staged
+ * `steps`, isolated runs (omp's merge/apply rules) and model selectors pinned to an upstream.
  */
 import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { extractExplicitThinkingSelector } from "../config/model-resolver";
+import { extractExplicitThinkingSelector, resolveConfiguredModelPatterns } from "../config/model-resolver";
 import type { ToolSession } from "../tools";
-import { isReadOnlyAgent } from "./read-only-policy";
 import type { EffectiveSubagentPolicy } from "./structured-subagent";
 
 const DELEGATE_TOOL = "mcp__t3_code_delegate_task";
 const CANCEL_TOOL = "mcp__t3_code_task_cancel";
+const TERMINAL: Record<string, true> = { completed: true, failed: true, cancelled: true, interrupted: true };
 
 /** One normalized spawn, as `spawnParamsFor` builds it in task/index.ts. */
 export interface T3Spawn {
@@ -27,13 +31,15 @@ export interface T3Spawn {
 	context?: string;
 	solutionSpace?: string;
 	tools?: unknown;
-	effort?: unknown;
 }
 
 interface DelegateResult {
 	taskId?: string;
 	link?: string;
 	status?: string;
+	summary?: string | null;
+	latestTerminalSummary?: string | null;
+	hasPendingQuestion?: boolean;
 	next?: string;
 	error?: string;
 	message?: string;
@@ -44,13 +50,13 @@ export function t3BackendActive(session: ToolSession): boolean {
 	return process.env.OMP_TASK_BACKEND === "t3" && session.getToolForEvalBridge?.(DELEGATE_TOOL) !== undefined;
 }
 
-/** Split `provider/model[@upstream][:thinking]` into a T3 model id and thinking level; roles and globs give nothing. */
+/** `provider/model[:thinking]` as a T3 model id and thinking level; roles, globs and upstream pins give nothing. */
 function modelTarget(session: ToolSession, selector: string | undefined): { model?: string; thinking?: string } {
 	const value = selector?.trim();
-	if (!value || !value.includes("/") || /[*?[\]{}]/.test(value) || value.startsWith("pi/")) return {};
+	if (!value || !value.includes("/") || /[*?[\]{}@]/.test(value) || value.startsWith("pi/")) return {};
 	const thinking = extractExplicitThinkingSelector(value, session.settings);
-	const withoutLevel = thinking && value.endsWith(`:${thinking}`) ? value.slice(0, -(thinking.length + 1)) : value;
-	return { model: withoutLevel.replace(/@[^/]*$/, ""), thinking: thinking ? String(thinking) : undefined };
+	const model = thinking && value.endsWith(`:${thinking}`) ? value.slice(0, -(thinking.length + 1)) : value;
+	return { model, thinking: thinking ? String(thinking) : undefined };
 }
 
 function parseResult(result: AgentToolResult<unknown>): DelegateResult {
@@ -58,6 +64,7 @@ function parseResult(result: AgentToolResult<unknown>): DelegateResult {
 		.map(block => (block.type === "text" ? block.text : ""))
 		.join("")
 		.trim();
+	if (result.isError) return { error: text || "delegate_task failed" };
 	try {
 		return JSON.parse(text) as DelegateResult;
 	} catch {
@@ -66,24 +73,21 @@ function parseResult(result: AgentToolResult<unknown>): DelegateResult {
 }
 
 function describe(label: string, outcome: DelegateResult): string {
-	const lines = [`## ${label}: ${outcome.status ?? (outcome.error || outcome.message ? "failed to start" : "started")}`];
-	if (outcome.error || outcome.message) lines.push(`Error: ${outcome.error ?? outcome.message}`);
+	const failed = outcome.error !== undefined || outcome.message !== undefined;
+	const lines = [`## ${label}: ${failed ? "did not start" : (outcome.status ?? "started")}`];
+	if (failed) lines.push(`Error: ${outcome.error ?? outcome.message}`);
+	const summary = outcome.summary ?? outcome.latestTerminalSummary;
+	if (summary && TERMINAL[outcome.status ?? ""]) lines.push(summary);
+	if (outcome.hasPendingQuestion) lines.push("It is waiting for an answer in its T3 thread.");
 	if (outcome.link) lines.push(`T3 thread: ${outcome.link}`);
 	if (outcome.taskId) lines.push(`taskId: ${outcome.taskId}`);
 	return lines.join("\n");
 }
 
-function taskText(spawn: T3Spawn): string | undefined {
-	if (Array.isArray(spawn.steps) && spawn.steps.length > 0) {
-		return spawn.steps.map((step, index) => `${index + 1}. ${String(step)}`).join("\n");
-	}
-	return spawn.task?.trim() || undefined;
-}
-
 /**
  * Start the spawns as T3 child threads. `policies[i]` is the task tool's resolved policy for
- * `spawns[i]`. Returns undefined when the backend is off or a spawn needs omp's native path:
- * structured output, eval-defined tools, or an agent that declares `blocking: true`.
+ * `spawns[i]`. Returns undefined when the backend is off or any spawn needs omp's native path;
+ * one such spawn keeps the whole call native.
  */
 export async function runTaskViaT3(
 	session: ToolSession,
@@ -93,25 +97,53 @@ export async function runTaskViaT3(
 	signal?: AbortSignal,
 ): Promise<AgentToolResult<undefined> | undefined> {
 	if (!t3BackendActive(session) || spawns.length === 0) return undefined;
+	if (session.getPlanModeState?.()?.enabled === true) return undefined;
 	const needsNative = spawns.some((spawn, index) => {
 		const policy = policies[index]!;
-		return policy.structured || policy.effectiveAgent.blocking === true || (Array.isArray(spawn.tools) && spawn.tools.length > 0);
+		const agent = policy.effectiveAgent;
+		return (
+			policy.structured ||
+			policy.isIsolated ||
+			agent.blocking === true ||
+			(agent.tools?.length ?? 0) > 0 ||
+			(Array.isArray(spawn.tools) && spawn.tools.length > 0) ||
+			(Array.isArray(spawn.steps) && spawn.steps.length > 0) ||
+			(policy.modelOverride?.[0] ?? agent.model?.[0] ?? "").includes("@")
+		);
 	});
 	if (needsNative) return undefined;
-	if (signal?.aborted) return { content: [{ type: "text", text: "Cancelled before any T3 child thread started." }], details: undefined };
+	if (signal?.aborted) return { content: [{ type: "text", text: "Stopped before any T3 child thread started." }], details: undefined };
 
 	const delegate = session.getToolForEvalBridge!(DELEGATE_TOOL)!;
-	const provider = process.env.OMP_T3_TASK_PROVIDER || "acpRegistry_omp";
 	const outcomes = await Promise.all(
 		spawns.map(async (spawn, index): Promise<{ label: string; outcome: DelegateResult }> => {
 			const policy = policies[index]!;
 			const agent = policy.effectiveAgent;
 			const label = spawn.name?.trim() || `${policy.agentName} #${index + 1}`;
-			const { model, thinking } = modelTarget(session, policy.modelOverride?.[0] ?? agent.model?.[0]);
-			const target: Record<string, unknown> = { providerInstanceId: provider };
+			// Extensions see one before_subagent_spawn per child, as for a native spawn: they may
+			// block it or route it to another model.
+			const hook = await session.emitBeforeSubagentSpawn?.(
+				{
+					type: "before_subagent_spawn",
+					agent: policy.agentName,
+					invocationKind: "task",
+					modelRole: policy.modelRole,
+					patterns: policy.modelOverride ?? [],
+					spawnKey: `${toolCallId}:${index}`,
+					parentToolCallId: toolCallId,
+					itemIndex: index,
+				},
+				signal,
+			);
+			if (hook?.block) return { label, outcome: { error: hook.reason ?? "Subagent spawn blocked by extension." } };
+			const routed = hook?.model === undefined ? [] : resolveConfiguredModelPatterns(hook.model, session.settings);
+			const { model, thinking } = modelTarget(session, routed[0] ?? policy.modelOverride?.[0] ?? agent.model?.[0]);
+			// Without a provider or model, T3 starts the child on the parent's provider and model.
+			const target: Record<string, unknown> = {};
+			if (process.env.OMP_T3_TASK_PROVIDER) target.providerInstanceId = process.env.OMP_T3_TASK_PROVIDER;
 			if (model) target.model = model;
-			const level = thinking ?? (typeof spawn.effort === "string" ? spawn.effort : undefined) ?? agent.thinkingLevel;
-			if (level) target.options = { thinking: String(level) };
+			const level = thinking ?? (agent.thinkingLevel && agent.thinkingLevel !== "auto" ? String(agent.thinkingLevel) : undefined);
+			if (level) target.options = { thinking: level };
 			// The child is a full omp thread with omp's own task-agent prompt and AGENTS.md. Only an
 			// agent prompt that differs from that generic one adds information.
 			const generic = policy.discovery.agents.find(candidate => candidate.name === "task")?.systemPrompt?.trim();
@@ -119,26 +151,21 @@ export async function runTaskViaT3(
 			const parts: string[] = [];
 			if (prompt && prompt !== generic) parts.push(`<agent_role name="${policy.agentName}">\n${prompt}\n</agent_role>`);
 			if (spawn.context?.trim()) parts.push(spawn.context.trim());
-			const text = taskText(spawn);
-			if (text) parts.push(text);
+			if (spawn.task?.trim()) parts.push(spawn.task.trim());
 			if (spawn.solutionSpace?.trim()) parts.push(`Solution space: ${spawn.solutionSpace.trim()}`);
-			// T3 cannot enforce omp's per-agent tool list: a read-only agent gets T3's research or
-			// review role and keeps its own prompt, which forbids edits.
-			const role = /review/i.test(policy.agentName)
-				? "review"
-				: isReadOnlyAgent(agent) || policy.agentName === "scout" || policy.agentName === "explore"
-					? "research"
-					: "general";
 			try {
-				const result = await delegate.execute(`${toolCallId}-t3-${index}`, {
-					task: parts.join("\n\n"),
-					target,
-					title: label,
-					role,
-					isolation: policy.isIsolated ? "worktree" : "shared",
-					mode: "async",
-					clientRequestId: `omp-task-${toolCallId}-${index}`,
-				} as never);
+				const result = await delegate.execute(
+					`${toolCallId}-t3-${index}`,
+					{
+						task: parts.join("\n\n"),
+						...(Object.keys(target).length > 0 ? { target } : {}),
+						title: label,
+						role: /review/i.test(policy.agentName) ? "review" : "general",
+						mode: "async",
+						clientRequestId: `omp-task-${toolCallId}-${index}`,
+					} as never,
+					signal,
+				);
 				return { label, outcome: parseResult(result) };
 			} catch (error) {
 				return { label, outcome: { error: error instanceof Error ? error.message : String(error) } };
@@ -146,7 +173,7 @@ export async function runTaskViaT3(
 		}),
 	);
 
-	// A stop that landed while the children were starting: cancel the ones that started.
+	// A stop that landed while the children were starting: cancel the ones T3 acknowledged.
 	if (signal?.aborted) {
 		const cancel = session.getToolForEvalBridge?.(CANCEL_TOOL);
 		await Promise.allSettled(
@@ -155,17 +182,16 @@ export async function runTaskViaT3(
 			),
 		);
 	}
-	const next =
-		outcomes.find(({ outcome }) => outcome.next)?.outcome.next ??
-		"Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
-	const reports = outcomes.map(({ label, outcome }) => describe(label, outcome)).join("\n\n");
+	const running = outcomes.filter(({ outcome }) => outcome.taskId && !TERMINAL[outcome.status ?? ""]);
+	const header =
+		running.length === 0
+			? "T3 child threads:"
+			: `Started as T3 child threads. These are not omp jobs, so \`wait\` does not see them. ${
+					running[0]!.outcome.next ??
+					"Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left."
+				}`;
 	return {
-		content: [
-			{
-				type: "text",
-				text: `Started as T3 child threads. These are not omp jobs: \`wait\` does not see them. ${next}\n\n${reports}`,
-			},
-		],
+		content: [{ type: "text", text: `${header}\n\n${outcomes.map(({ label, outcome }) => describe(label, outcome)).join("\n\n")}` }],
 		details: undefined,
 	};
 }

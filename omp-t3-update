@@ -2,95 +2,108 @@
 # omp-t3-update: build the omp that T3 Code's omp provider runs.
 #
 # Installs the published @oh-my-pi/pi-coding-agent package at the version of the omp on PATH
-# (or --version) into ~/.local/opt/omp-t3/<version>, applies omp-t3.patch, copies
-# t3-backend.ts into it, checks that it starts, points ~/.local/opt/omp-t3/current at it and
-# writes the launcher ~/.local/bin/omp-t3, which sets OMP_TASK_BACKEND=t3 and runs omp's
-# TypeScript source with Bun.
+# (or --version) into a staging directory, applies omp-t3.patch, copies t3-backend.ts into it,
+# checks that it starts, then moves it to ~/.local/opt/omp-t3/<version>, points
+# ~/.local/opt/omp-t3/current at it and writes the launcher ~/.local/bin/omp-t3, which sets
+# OMP_TASK_BACKEND=t3 and runs omp's TypeScript source with Bun. A failed build leaves the
+# installed one untouched.
 #
 # Usage: omp-t3-update [--version X.Y.Z] [--keep N] [--json]
 #   --version  build this version instead of the terminal omp's
 #   --keep     older installs to keep besides the active one (default 1)
 #   --json     print one JSON summary line on stdout
-# Exit: 0 installed or already current, 2 the patch does not apply to this version, 1 other failure.
+# Exit: 0 installed, 2 the patch does not apply to this version, 1 other failure.
 set -euo pipefail
 
 here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
-root="${OMP_T3_ROOT:-$HOME/.local/opt/omp-t3}"
 version="" keep=1 json=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --version) version="$2"; shift 2 ;;
-    --keep) keep="$2"; shift 2 ;;
+    --version) version="${2:-}"; shift 2 ;;
+    --keep) keep="${2:-}"; shift 2 ;;
     --json) json=1; shift ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "omp-t3-update: unknown argument $1" >&2; exit 1 ;;
   esac
 done
 
 log() { printf 'omp-t3-update: %s\n' "$*" >&2; }
+die() { log "$*"; exit 1; }
+version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+
 bun_bin="$(command -v bun || true)"
 [ -n "$bun_bin" ] || bun_bin="$HOME/.bun/bin/bun"
-[ -x "$bun_bin" ] || { log "bun not found"; exit 1; }
+[ -x "$bun_bin" ] || die "bun not found"
+command -v patch >/dev/null || die "patch not found"
+[ -r "$here/omp-t3.patch" ] && [ -r "$here/t3-backend.ts" ] || die "omp-t3.patch or t3-backend.ts missing next to this script"
+[[ "$keep" =~ ^[0-9]+$ ]] || die "--keep needs a whole number"
 
 if [ -z "$version" ]; then
   terminal_omp="$(command -v omp || true)"
-  [ -n "$terminal_omp" ] || { log "no omp on PATH; pass --version"; exit 1; }
+  [ -n "$terminal_omp" ] || die "no omp on PATH; pass --version"
   version="$("$terminal_omp" --version 2>/dev/null | sed -n 's#^omp/##p' | head -1)"
-  [ -n "$version" ] || { log "could not read the omp version"; exit 1; }
 fi
+[[ "$version" =~ $version_re ]] || die "not an omp version: '$version'"
 
+mkdir -p "${OMP_T3_ROOT:-$HOME/.local/opt/omp-t3}"
+root="$(cd "${OMP_T3_ROOT:-$HOME/.local/opt/omp-t3}" && pwd -P)"
 prefix="$root/$version"
-pkg="$prefix/node_modules/@oh-my-pi/pi-coding-agent"
-install_pristine() {
-  log "installing @oh-my-pi/pi-coding-agent@$version into $prefix"
-  mkdir -p "$prefix"
-  rm -rf "${prefix:?}/node_modules" "$prefix/bun.lock" "$prefix/bun.lockb"
-  printf '{"name":"omp-t3","private":true}\n' > "$prefix/package.json"
-  (cd "$prefix" && "$bun_bin" add --silent "@oh-my-pi/pi-coding-agent@$version" >&2)
-}
-installed_version() { sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$pkg/package.json" 2>/dev/null | head -1; }
-[ "$(installed_version)" = "$version" ] || install_pristine
+stage="$root/.stage-$version-$$"
+trap 'rm -rf "$stage"' EXIT
 
-# Apply the patch unless it is already in place; on a stale earlier copy, start from clean source once.
-patch_applies() { patch -p3 -d "$pkg" --forward --dry-run --silent -f < "$here/omp-t3.patch" >/dev/null 2>&1; }
-patch_present() { patch -p3 -d "$pkg" --reverse --dry-run --silent -f < "$here/omp-t3.patch" >/dev/null 2>&1; }
-if ! patch_present; then
-  patch_applies || install_pristine
-  if ! patch_applies; then
-    log "omp-t3.patch does not apply to omp $version: port its hunks by hand (see README.md)."
-    [ "$json" = 1 ] && printf '{"ok":false,"version":"%s","conflict":"omp-t3.patch"}\n' "$version"
-    exit 2
-  fi
-  patch -p3 -d "$pkg" --forward --silent -f < "$here/omp-t3.patch" >&2
-  log "applied omp-t3.patch"
+log "installing @oh-my-pi/pi-coding-agent@$version"
+mkdir -p "$stage"
+printf '{"name":"omp-t3","private":true}\n' > "$stage/package.json"
+(cd "$stage" && "$bun_bin" add --silent "@oh-my-pi/pi-coding-agent@$version" >&2) || die "bun add failed"
+pkg="$stage/node_modules/@oh-my-pi/pi-coding-agent"
+
+if ! patch -p3 -d "$pkg" --forward --dry-run --silent -f < "$here/omp-t3.patch" >&2; then
+  log "omp-t3.patch does not apply to omp $version: port its hunks by hand (see README.md)."
+  [ "$json" = 1 ] && printf '{"ok":false,"version":"%s","conflict":"omp-t3.patch"}\n' "$version"
+  exit 2
 fi
+patch -p3 -d "$pkg" --forward --silent -f < "$here/omp-t3.patch" >&2
 cp "$here/t3-backend.ts" "$pkg/src/task/t3-backend.ts"
 
 # Smoke: the patched source starts, reports the version, and carries both changes.
 got="$("$bun_bin" "$pkg/src/cli.ts" --version 2>/dev/null | sed -n 's#^omp/##p' | head -1)"
-[ "$got" = "$version" ] || { log "patched omp reports '$got', expected $version"; exit 1; }
-grep -q 'runTaskViaT3' "$pkg/src/task/index.ts" || { log "task hook missing from task/index.ts"; exit 1; }
-grep -q 'hermes-agent' "$pkg/src/modes/acp/acp-agent.ts" || { log "wake change missing from acp-agent.ts"; exit 1; }
+[ "$got" = "$version" ] || die "patched omp reports '$got', expected $version"
+grep -q 'runTaskViaT3' "$pkg/src/task/index.ts" || die "task hook missing from task/index.ts"
+grep -q 'hermes-agent' "$pkg/src/modes/acp/acp-agent.ts" || die "wake change missing from acp-agent.ts"
 
-ln -sfn "$prefix" "$root/current"
+# Publish: swap the staged build in, then repoint current.
+old=""
+if [ -e "$prefix" ]; then old="$root/.old-$version-$$"; mv "$prefix" "$old"; fi
+mv "$stage" "$prefix"
+ln -sfn "$prefix" "$root/.current-$$" && mv -f "$root/.current-$$" "$root/current"
+[ -n "$old" ] && rm -rf "$old"
 
 mkdir -p "$HOME/.local/bin"
-cat > "$HOME/.local/bin/omp-t3" <<EOF
-#!/bin/sh
-# Generated by omp-t3-update. T3 Code's omp provider runs this.
-export OMP_TASK_BACKEND=t3
-exec "$bun_bin" "$root/current/node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts" "\$@"
-EOF
-chmod 755 "$HOME/.local/bin/omp-t3"
+launcher="$HOME/.local/bin/omp-t3"
+{
+  printf '#!/bin/sh\n# Generated by omp-t3-update. T3 Code'"'"'s omp provider runs this.\n'
+  printf 'export OMP_TASK_BACKEND=t3\n'
+  printf 'exec %q %q "$@"\n' "$bun_bin" "$root/current/node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts"
+} > "$launcher.tmp"
+chmod 755 "$launcher.tmp"
+mv -f "$launcher.tmp" "$launcher"
 
-# Keep the active install plus the newest $keep others.
+# Keep the active install plus the newest $keep other version directories. Only names that match
+# the version pattern (digits, dots, one letter/digit suffix) are listed, so `ls` output is safe.
 pruned=""
-for dir in $(ls -1dt "$root"/[0-9]* 2>/dev/null | grep -v "^$prefix\$" | tail -n +"$((keep + 1))"); do
-  rm -rf "${dir:?}"
-  pruned="$pruned $(basename "$dir")"
-done
+seen=0
+# shellcheck disable=SC2010
+while IFS= read -r name; do
+  seen=$((seen + 1))
+  [ "$seen" -le "$keep" ] && continue
+  rm -rf "${root:?}/$name"
+  pruned="$pruned$name"$'\n'
+done < <(cd "$root" && ls -1t | grep -E "$version_re" | grep -vxF "$version" || true)
 
-log "omp-t3 $version ready ($pkg)"
-[ "$json" = 1 ] && printf '{"ok":true,"version":"%s","prefix":"%s","pruned":"%s"}\n' "$version" "$prefix" "${pruned# }"
+log "omp-t3 $version ready ($prefix)"
+if [ "$json" = 1 ]; then
+  OMP_T3_VERSION="$version" OMP_T3_PREFIX="$prefix" OMP_T3_PRUNED="$pruned" "$bun_bin" -e \
+    'const e = process.env; console.log(JSON.stringify({ ok: true, version: e.OMP_T3_VERSION, prefix: e.OMP_T3_PREFIX, pruned: (e.OMP_T3_PRUNED ?? "").split("\n").filter(Boolean) }))'
+fi
 exit 0
