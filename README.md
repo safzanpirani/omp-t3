@@ -4,7 +4,7 @@ A small layer on top of [omp](https://github.com/can1357/oh-my-pi) for people wh
 
 1. omp's `task` subagents start as T3 child threads. You can open, steer and resume each child from the T3 desktop, web or phone app, and children outlive the parent's turn.
 2. omp resumes on its own when a background job finishes after its turn ended (an async `bash` job, an `eval` agent, an advisor note). Stock omp keeps that result until your next message when it runs over ACP.
-3. When a model keeps reading the same images without doing other work, the next response gets a text-only turn. The model can give its verdict without another tool call. New images, other work and new prompts reset the streak.
+3. When a model gets stuck repeating the same inspections, the bridge requests a text answer without tools. The model can give its verdict. New prompts restore tool access.
 
 omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEND=t3` environment variable is set, and only the launcher this repo installs sets it.
 
@@ -14,7 +14,7 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 |---|---|
 | `t3-backend.ts` | The subagent backend. Copied into omp as `src/task/t3-backend.ts`. |
 | `omp-t3.patch` | Hooks in the task runner, ACP bridge and agent session. |
-| `t3-image-loop.ts` | Detects repeated image-only reads by content. Copied into `src/session/`. |
+| `t3-image-loop.ts` | Detects repeated image reads and inspection cycles by content. Copied into `src/session/`. |
 | `omp-t3-update` | Installs omp from npm at a given version, applies the patch, copies the backend, checks that it starts, and writes the launcher. |
 | `t3-tool-calls.ts` | Per-call ACP tool ids and late tool updates. Copied into omp as `src/modes/acp/t3-tool-calls.ts`. |
 | `test/` | Unit tests for tool calls and image loops, plus `acp-late-tool-updates.ts` (a live ACP harness that uses a few cents of Haiku per run). |
@@ -69,9 +69,11 @@ T3 keys a tool row by its tool-call id and moves the row into whichever attempt 
 
 Checks: `bun test test/t3-tool-calls.test.ts` covers the id and routing rules. `bun test/acp-late-tool-updates.ts <launcher>` runs a real steer over ACP (a background job finishes, gated by files, while the next prompt's foreground call runs) and exits 0 when no frame of the job reaches its old row during the next prompt and its final status shows on a new row; set `HARNESS_TRACE=1` to print every frame.
 
-## Repeated image reads
+## Repeated inspections
 
 After three consecutive turns that only reread previously seen images, the bridge requests a text answer without tools. Parallel reads count as one turn. A changed image breaks the streak even if the filename stays the same. A new prompt can use tools immediately. Run `bun test test/t3-image-loop.test.ts` to check the guard.
+
+The bridge also catches an identical sequence of one to eight turns repeated four times. Each cycle must include a read, grep, find or glob. Shell calls can be part of the sequence, but shell calls alone never trigger it. The guard compares arguments and results, ignores image read notices and stores only hashes. Different results break the pattern. Errors, waits, edits and other tools clear the history.
 
 `imageCountBudget` limits the number of images in a single request. The loop guard counts repeated turns. Changing one limit leaves the other alone.
 

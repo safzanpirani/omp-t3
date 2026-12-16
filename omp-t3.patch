@@ -154,7 +154,7 @@
  		// This must happen before event fan-out awaits: streamed tool-call deltas
  		// can otherwise queue validation that a delayed turn-start reset erases.
  		if (event.type === "turn_start") this.#streamingEditGuard.reset();
-+		if (event.type === "turn_end") this.#imageLoop?.observe(event.toolResults);
++		if (event.type === "turn_end") this.#imageLoop?.observe(event.toolResults, event.message.role === "assistant" ? event.message.content : []);
 +		if (event.type === "message_end" && isUserQueuedMessage(event.message)) this.#imageLoop?.reset();
  		// Step the mid-run todo counter synchronously, BEFORE any await in this
  		// handler. The agent loop's next-turn `getAsideMessages` poll can run
