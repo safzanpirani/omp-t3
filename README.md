@@ -73,7 +73,11 @@ Checks: `bun test test/t3-tool-calls.test.ts` covers the id and routing rules. `
 
 After three consecutive turns that only reread previously seen images, the bridge requests a text answer without tools. Parallel reads count as one turn. A changed image breaks the streak even if the filename stays the same. A new prompt can use tools immediately. Run `bun test test/t3-image-loop.test.ts` to check the guard.
 
-The guard does not change how many images omp keeps. For a custom vision model, set `imageCountBudget` on its model entry in `~/.omp/agent/models.yml` to a count the provider supports. With a budget of 200, omp 19.7.0 drops the oldest 50 images at image 201. Size limits can apply sooner. An eviction can change earlier input and break cache reuse. For visual reviews, send a single comparison sheet and ask for a verdict even if a panel is missing.
+`imageCountBudget` limits the number of images in a single request. The loop guard counts repeated turns. Changing one limit leaves the other alone.
+
+In omp 19.7.0, the official Codex route allows 2,000 images by default. The Codex rule for a custom base URL uses 200. A custom provider that matches no rule can fall back to just five. For a gateway you control, set `imageCountBudget` on each vision model in `~/.omp/agent/models.yml` and start a fresh session. Choose a count the upstream service supports. The override does not import the official endpoint's byte limits. A large request can still exceed the gateway's body limit.
+
+With `imageCountBudget: 2000` and the default eviction step, omp drops the oldest 500 images when the count reaches 2,001. That changes earlier input and can break cache reuse. For a visual review, send one comparison sheet and ask for a verdict even if a panel is missing.
 
 ## After an omp release
 
