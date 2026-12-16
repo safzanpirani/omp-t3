@@ -60,7 +60,9 @@ Over ACP, omp defers any turn it would start after the client's prompt has settl
 
 ## Background jobs and steering
 
-omp keeps a client prompt open while its run waits on its own background work (an async `bash` job, a native subagent), so T3 shows the thread as working and a message you send then is a steer: T3 cancels the open prompt, starts a new attempt of the same run and folds the earlier attempt as "Superseded attempt" (expand it to read the reply).
+omp keeps a prompt open while it waits on its own background work, such as an async `bash` job or a native subagent. T3 may still show the run as working after a reply appears. On stock T3 Nightly 6081, steering the omp registry provider cancels the prompt and starts another attempt. Expand “Superseded attempt” to read a folded reply.
+
+This bridge keeps late updates from moving replies between attempts. It does not change T3's folding policy. A client that negotiates omp's `_session/steering` can inject a message at the next tool boundary without cancelling a running command. Check the client's attempt count and whether the original command finished when testing that behavior.
 
 T3 keys a tool row by its tool-call id and moves the row into whichever attempt sends an update for that id. A background job keeps sending updates for the tool call that started it, and providers that number tool calls per response (`functions.bash:0`) reuse ids across prompts. Either moved an old row into the new attempt, and T3 drew the superseded attempt's fold at the old row's place higher up the thread, so the new attempt's reply looked gone. `t3-tool-calls.ts` prevents both:
 
@@ -83,7 +85,7 @@ With `imageCountBudget: 2000` and the default eviction step, omp drops the oldes
 
 ## After an omp release
 
-Run `omp-t3-update` again. New T3 threads use the new build; threads already running keep their process until it restarts.
+Run `omp-t3-update` again. New T3 threads use the new build. Existing threads keep their process until it restarts. You do not need to change the T3 provider configuration for a launcher update. Editing that configuration can restart every session on the provider.
 
 If it exits with code 2, port the conflicting hunks to the new release. Preserve the task dispatch and speculative launch guards, ACP tool IDs and background continuation, and the session's image loop reset, observation and tool-choice hooks. Regenerate `omp-t3.patch` with paths relative to `packages/coding-agent/` including that prefix. Run `bun test test/` and smoke-test a throwaway install before updating the live launcher.
 
