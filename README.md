@@ -1,9 +1,10 @@
 # omp-t3
 
-A small layer on top of [omp](https://github.com/can1357/oh-my-pi) for people who run omp inside [T3 Code](https://github.com/pingdotgg/t3code) as an ACP agent. It changes two things:
+A small layer on top of [omp](https://github.com/can1357/oh-my-pi) for people who run omp inside [T3 Code](https://github.com/pingdotgg/t3code) as an ACP agent.
 
 1. omp's `task` subagents start as T3 child threads. You can open, steer and resume each child from the T3 desktop, web or phone app, and children outlive the parent's turn.
 2. omp resumes on its own when a background job finishes after its turn ended (an async `bash` job, an `eval` agent, an advisor note). Stock omp keeps that result until your next message when it runs over ACP.
+3. When a model keeps reading the same images without doing other work, the next response gets a text-only turn. The model can give its verdict without another tool call. New images, other work and new prompts reset the streak.
 
 omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEND=t3` environment variable is set, and only the launcher this repo installs sets it.
 
@@ -12,7 +13,8 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 | File | What it is |
 |---|---|
 | `t3-backend.ts` | The subagent backend. Copied into omp as `src/task/t3-backend.ts`. |
-| `omp-t3.patch` | About 40 changed lines in `src/task/index.ts` and `src/modes/acp/acp-agent.ts`. |
+| `omp-t3.patch` | Hooks in the task runner, ACP bridge and agent session. |
+| `t3-image-loop.ts` | Detects repeated image-only reads by content. Copied into `src/session/`. |
 | `omp-t3-update` | Installs omp from npm at a given version, applies the patch, copies the backend, checks that it starts, and writes the launcher. |
 | `t3-tool-calls.ts` | Per-call ACP tool ids and late tool updates. Copied into omp as `src/modes/acp/t3-tool-calls.ts`. |
 | `test/` | `t3-tool-calls.test.ts` (unit, `bun test`) and `acp-late-tool-updates.ts` (ACP harness, a few cents of haiku per run). |
@@ -24,7 +26,7 @@ You need Bun, `patch`, and T3 Code with its MCP tools enabled for agents (the de
 ```sh
 git clone https://github.com/safzanpirani/omp-t3 ~/omp-t3
 ~/omp-t3/omp-t3-update                   # same version as the omp on your PATH
-~/omp-t3/omp-t3-update --version 19.4.9  # or a specific one
+~/omp-t3/omp-t3-update --version 19.7.0  # version targeted by the current patch
 ```
 
 This builds the patched omp in a staging directory, checks that it starts, then installs it as `~/.local/opt/omp-t3/<version>`, points `~/.local/opt/omp-t3/current` at it and writes `~/.local/bin/omp-t3`. A failed build leaves the installed one in place. A throwaway install sets both `OMP_T3_ROOT` (install root) and `OMP_T3_LAUNCHER` (launcher path); setting only one is refused, so a test build cannot touch the live install.
@@ -71,7 +73,7 @@ Checks: `bun test test/t3-tool-calls.test.ts` covers the id and routing rules. `
 
 Run `omp-t3-update` again. New T3 threads use the new build; threads already running keep their process until it restarts.
 
-If it exits with code 2, the patch no longer applies. Its short hunks: in `src/task/index.ts` an import, a `t3BackendActive` check at the top of the speculative launch `open`, and a call to `runTaskViaT3` in `TaskTool.#dispatch` right after the policy preflight; in `src/modes/acp/acp-agent.ts` an import, the `agentInfo.name`, the client bridge in `#registerPreparedSession` (the `deferAgentInitiatedTurns` getter and `t3ToolCallBridge`), and the tool-call routing in `#handlePromptEvent` (`t3ToolCalls(record)?.route`, the mapper options and the `toolArgsById` guards). `t3-tool-calls.ts` is copied to `src/modes/acp/`. Re-apply them in a checkout of omp at the new release tag and regenerate the patch from the repo root with `git diff v<version> -- packages/coding-agent/src/task/index.ts packages/coding-agent/src/modes/acp/acp-agent.ts > omp-t3.patch`, which keeps the `packages/coding-agent/` prefix that `patch -p3` expects.
+If it exits with code 2, port the conflicting hunks to the new release. Preserve the task dispatch and speculative launch guards, ACP tool IDs and background continuation, and the session's image loop reset, observation and tool-choice hooks. Regenerate `omp-t3.patch` with paths relative to `packages/coding-agent/` including that prefix. Run `bun test test/` and smoke-test a throwaway install before updating the live launcher.
 
 ## Limits
 

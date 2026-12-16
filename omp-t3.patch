@@ -1,8 +1,6 @@
-diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
-index 1bb02f3..94f8d1c 100644
 --- a/packages/coding-agent/src/modes/acp/acp-agent.ts
 +++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
-@@ -117,6 +117,7 @@ import {
+@@ -120,6 +120,7 @@
  	mapAgentSessionEventToAcpSessionUpdates,
  	normalizeReplayToolArguments,
  } from "./acp-event-mapper";
@@ -10,19 +8,17 @@ index 1bb02f3..94f8d1c 100644
  import { ACP_TERMINAL_AUTH_FLAG } from "./terminal-auth";
  import { cfgDisabledExtensions, cfgExtensions } from "../../extensibility/settings";
  import {
-@@ -1091,7 +1092,10 @@ export class AcpAgent implements Agent {
+@@ -1099,7 +1100,8 @@
  		return {
  			protocolVersion: PROTOCOL_VERSION,
  			agentInfo: {
 -				name: "omp",
-+				// omp-t3: T3 turns on post-settle continuation (an
-+				// agent turn that starts after the prompt settled is shown as a continuation run)
-+				// only for agents whose agentInfo.name is "hermes-agent"; that name gates nothing else.
++				// T3 enables post-settle continuation for this agent name.
 +				name: process.env.OMP_TASK_BACKEND === "t3" ? "hermes-agent" : "omp",
  				title: "omp",
  				version: VERSION,
  			},
-@@ -1987,10 +1991,16 @@ export class AcpAgent implements Agent {
+@@ -2069,8 +2071,10 @@
  		const record = this.#createManagedSessionRecord(session, setToolUIContext, protocolSessionId);
  		// Registered before extensions start: a `session_start` handler can already replace the durable session.
  		session.registerSessionChangeCallback(() => this.#rememberHandleSession(record));
@@ -30,29 +26,36 @@ index 1bb02f3..94f8d1c 100644
  		session.setClientBridge({
 -			...createAcpClientBridge(this.#connection, record.protocolSessionId, this.#clientCapabilities),
 +			...acpBridge,
-+			// omp-t3: permission requests name the same per-call ACP tool id as the tool's row.
 +			...t3ToolCallBridge(record, acpBridge, session.sessionManager.getEntries(), () => record.promptTurn),
+ 			isToolCallPublished(toolCallId, toolName, customWireName, emittedName) {
+ 				const entry = record.promptTurn?.publishedToolCalls.get(toolCallId);
+ 				return entry && (entry.name === toolName || entry.name === customWireName || entry.name === emittedName)
+@@ -2082,6 +2086,7 @@
+ 			},
  			get deferAgentInitiatedTurns() {
  				const promptTurn = record.promptTurn;
-+				// omp-t3: T3 renders turns omp starts after the prompt settled (a finished
-+				// background job, an advisor steer), so only a pending cancel defers them there.
 +				if (process.env.OMP_TASK_BACKEND === "t3") return promptTurn?.cancelRequested === true && !promptTurn.settled;
  				return !promptTurn || promptTurn.settled || promptTurn.cancelRequested;
  			},
  		});
-@@ -2156,7 +2166,10 @@ export class AcpAgent implements Agent {
+@@ -2273,12 +2278,14 @@
  			return;
  		}
  
--		if (event.type === "tool_execution_start" || event.type === "tool_execution_update") {
-+		// omp-t3: per-call ACP tool ids; an earlier prompt's tool updates stay off this prompt's rows.
 +		const t3Route = t3ToolCalls(record)?.route(promptTurn, event);
 +		if (t3Route?.events.length === 0) return;
-+		if ((event.type === "tool_execution_start" || event.type === "tool_execution_update") && !t3Route?.late) {
+ 		// Starts can be suppressed by the mapper, and providers can reuse IDs in later steps.
+ 		// Invalidate synchronously, before any delivery awaits, so an older end cannot erase a newer start.
+-		if (event.type === "tool_execution_start" || event.type === "tool_execution_end") {
++		if (!t3Route?.late && (event.type === "tool_execution_start" || event.type === "tool_execution_end")) {
+ 			promptTurn.publishedToolCalls.delete(event.toolCallId);
+ 		}
+-		if (event.type === "tool_execution_start" || event.type === "tool_execution_update") {
++		if (!t3Route?.late && (event.type === "tool_execution_start" || event.type === "tool_execution_update")) {
  			record.toolArgsById.set(event.toolCallId, event.args);
  		}
  
-@@ -2174,13 +2187,18 @@ export class AcpAgent implements Agent {
+@@ -2296,13 +2303,16 @@
  			event.type === "message_update" &&
  			event.message.role === "assistant" &&
  			event.assistantMessageEvent.type === "error";
@@ -60,59 +63,99 @@ index 1bb02f3..94f8d1c 100644
 -			getMessageId: message => this.#getLiveMessageId(record, message),
 -			getMessageProgress: message => this.#getLiveMessageProgress(record, message),
 -			getToolArgs: toolCallId => record.toolArgsById.get(toolCallId),
-+		const mapperOptions = {
-+			getMessageId: (message: unknown) => this.#getLiveMessageId(record, message),
-+			getMessageProgress: (message: unknown) => this.#getLiveMessageProgress(record, message),
-+			// omp-t3: args stay keyed by omp's tool-call id, not the ACP id a routed event carries.
-+			getToolArgs: (toolCallId: string) =>
-+				record.toolArgsById.get("toolCallId" in event ? event.toolCallId : toolCallId),
- 			cwd: record.session.sessionManager.getCwd(),
- 			resolveImageData: resolveImageDataForAcp,
+-			cwd: record.session.sessionManager.getCwd(),
+-			resolveImageData: resolveImageDataForAcp,
 -		})) {
-+		};
-+		for (const notification of (t3Route?.events ?? [event]).flatMap(item =>
-+			mapAgentSessionEventToAcpSessionUpdates(item, record.protocolSessionId, mapperOptions),
-+		)) {
- 			const delivery = this.#connection.sessionUpdate(notification);
- 			if (streamedAssistantError) {
- 				// Resolves true only once the error chunk actually reached the
-@@ -2194,7 +2212,7 @@ export class AcpAgent implements Agent {
- 			}
++		const updates = (t3Route?.events ?? [event]).flatMap(item =>
++			mapAgentSessionEventToAcpSessionUpdates(item, record.protocolSessionId, {
++				getMessageId: message => this.#getLiveMessageId(record, message),
++				getMessageProgress: message => this.#getLiveMessageProgress(record, message),
++				getToolArgs: toolCallId => record.toolArgsById.get("toolCallId" in event ? event.toolCallId : toolCallId),
++				cwd: record.session.sessionManager.getCwd(),
++				resolveImageData: resolveImageDataForAcp,
++			}),
++		);
++		for (const notification of updates) {
+ 			if (!this.#canDeliver(record, promptTurn)) return;
+ 			if (notification.update.sessionUpdate === "tool_call") {
+ 				record.openToolCallIds.add(notification.update.toolCallId);
+@@ -2333,7 +2343,7 @@
  			await delivery;
  		}
+ 		if (!this.#canDeliver(record, promptTurn)) return;
 -		if (event.type === "tool_execution_end") {
 +		if (event.type === "tool_execution_end" && !t3Route?.late) {
  			record.toolArgsById.delete(event.toolCallId);
  		}
  		this.#clearLiveAssistantMessageAfterEvent(record, event);
-diff --git a/packages/coding-agent/src/task/index.ts b/packages/coding-agent/src/task/index.ts
-index e7c0781..ba2f62b 100644
 --- a/packages/coding-agent/src/task/index.ts
 +++ b/packages/coding-agent/src/task/index.ts
-@@ -41,6 +41,7 @@ import { isSessionIrcEnabled } from "../irc/messaging";
+@@ -40,6 +40,7 @@
+ import { IrcBus } from "../irc/bus";
+ import { isSessionIrcEnabled } from "../irc/messaging";
  import { isReadOnlyAgent } from "./read-only-policy";
++import { runTaskViaT3, t3BackendActive } from "./t3-backend";
  import { formatTaskResultSummary } from "./result-summary";
  import { isScoutSpawnable, resolveSpawnPolicy } from "./spawn-policy";
-+import { runTaskViaT3, t3BackendActive } from "./t3-backend";
  import { type AgentDefinition, canSpawnAtDepth, getTaskSchema, type TaskToolSchemaInstance } from "./types";
- import type { AgentProgress, SingleResult, TaskItem, TaskParams, TaskToolDetails } from "./task-details";
- import { AsyncJobError, type AsyncJobManagerApi } from "../async";
-@@ -844,6 +845,8 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
+@@ -876,6 +877,7 @@
  		stream: {
  			open: async context => {
  				if (!cfgTaskSpeculativeLaunch.get(this.session.settings) || !this.#isBatchEnabled()) return undefined;
-+				// omp-t3: T3 child threads start only after dispatch validates the call.
 +				if (t3BackendActive(this.session)) return undefined;
  				const id = context.parentToolCallId;
  				const session = new TaskLaunchSession({
  					authorizer: context.coordinator,
-@@ -1203,6 +1206,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
+@@ -1235,6 +1237,8 @@
  			);
  		}
  		const policies = preflights.map(preflight => preflight.policy!);
-+		// omp-t3: inside T3 Code, validated spawns become T3 child threads (t3-backend.ts).
 +		const t3Result = await runTaskViaT3(this.session, toolCallId, normalizedSpawnParams, policies, signal);
 +		if (t3Result) return t3Result as AgentToolResult<TaskToolDetails>;
  		const itemBlocking = policies.map(policy => policy.effectiveAgent.blocking === true);
  
  		// Execution mode is per item: an item whose agent type declares
+--- a/packages/coding-agent/src/session/agent-session.ts
++++ b/packages/coding-agent/src/session/agent-session.ts
+@@ -672,6 +672,7 @@
+ } from "./session-tools";
+ import { resolveWebsocketPreference } from "./settings-stream-fn";
+ import { ToolChoiceQueue } from "./tool-choice-queue";
++import { ImageReadLoop } from "./t3-image-loop";
+ import { planTurnPersistence, sameMessageContent, sessionMessagePersistenceKey } from "./turn-persistence";
+ import { TurnRecovery, type TurnRecoveryHost } from "./turn-recovery";
+ import { type IdleDelivery, YieldQueue, yieldQueueStaleMessage } from "./yield-queue";
+@@ -1508,6 +1509,7 @@
+ 	#promptDropped: ((prompt: DroppedPrompt) => void) | undefined;
+ 	#titleGenerationAbortController = new AbortController();
+ 	#toolChoiceQueue = new ToolChoiceQueue();
++	readonly #imageLoop = process.env.OMP_TASK_BACKEND === "t3" ? new ImageReadLoop() : undefined;
+ 
+ 	readonly #bash: BashRunner;
+ 
+@@ -4199,6 +4201,8 @@
+ 	nextToolChoiceDirective(): ToolChoiceDirective | undefined {
+ 		const hard = this.#nextHardToolChoice();
+ 		if (hard !== undefined) return hard;
++		// Queued prompts emit message_end only after this request's tool choice is set.
++		if (this.#imageLoop?.needsAnswer && !this.agent.peekUndeliveredQueuedMessages().some(isUserQueuedMessage)) return "none";
+ 		const head = this.#toolChoiceQueue.peekPendingHead();
+ 		if (head !== undefined) {
+ 			const toolCommands = this.#tools.activeToolCommands;
+@@ -5875,6 +5879,7 @@
+ 		// A fresh run supersedes the previously settled (and pruned) refusal
+ 		// turn: state-based lookups take over again.
+ 		if (event.type === "agent_start") {
++			this.#imageLoop?.reset();
+ 			this.#activeAgentPromptGeneration = eventPromptGeneration;
+ 			// A run resumed from an unpaired assistant tail (retry of a failed tool
+ 			// batch) executes that turn's calls without a new message_end.
+@@ -5893,6 +5898,8 @@
+ 		// This must happen before event fan-out awaits: streamed tool-call deltas
+ 		// can otherwise queue validation that a delayed turn-start reset erases.
+ 		if (event.type === "turn_start") this.#streamingEditGuard.reset();
++		if (event.type === "turn_end") this.#imageLoop?.observe(event.toolResults);
++		if (event.type === "message_end" && isUserQueuedMessage(event.message)) this.#imageLoop?.reset();
+ 		// Step the mid-run todo counter synchronously, BEFORE any await in this
+ 		// handler. The agent loop's next-turn `getAsideMessages` poll can run
+ 		// before queued microtasks drain, so `#takeMidRunTodoNudge` MUST see the
