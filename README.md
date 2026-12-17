@@ -5,6 +5,7 @@ A small layer on top of [omp](https://github.com/can1357/oh-my-pi) for people wh
 1. omp's `task` subagents start as T3 child threads. You can open, steer and resume each child from the T3 desktop, web or phone app, and children outlive the parent's turn.
 2. omp resumes on its own when a background job finishes after its turn ended (an async `bash` job, an `eval` agent, an advisor note). Stock omp keeps that result until your next message when it runs over ACP.
 3. When a model gets stuck repeating the same inspections, the bridge requests a text answer without tools. The model can give its verdict. New prompts restore tool access.
+4. Idle compaction runs over ACP. omp asks T3 to keep a quiet session open until its idle timer has compacted it while the prompt cache is still warm.
 
 omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEND=t3` environment variable is set, and only the launcher this repo installs sets it.
 
@@ -17,7 +18,7 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 | `t3-image-loop.ts` | Detects repeated image reads and inspection cycles by content. Copied into `src/session/`. |
 | `omp-t3-update` | Installs omp from npm at a given version, applies the patch, copies the backend, checks that it starts, and writes the launcher. |
 | `t3-tool-calls.ts` | Per-call ACP tool ids and late tool updates. Copied into omp as `src/modes/acp/t3-tool-calls.ts`. |
-| `test/` | Unit tests for tool calls and image loops, plus `acp-late-tool-updates.ts` (a live ACP harness that uses a few cents of Haiku per run). |
+| `test/` | Unit tests for tool calls and image loops, plus two live ACP harnesses that use a few cents of Haiku per run: `acp-late-tool-updates.ts` and `acp-idle-hold.ts`. |
 
 ## Install
 
@@ -82,6 +83,14 @@ The bridge also catches an identical sequence of one to eight turns repeated fou
 In omp 19.7.0, the official Codex route allows 2,000 images by default. The Codex rule for a custom base URL uses 200. A custom provider that matches no rule can fall back to just five. For a gateway you control, set `imageCountBudget` on each vision model in `~/.omp/agent/models.yml` and start a fresh session. Choose a count the upstream service supports. The override does not import the official endpoint's byte limits. A large request can still exceed the gateway's body limit.
 
 With `imageCountBudget: 2000` and the default eviction step, omp drops the oldest 500 images when the count reaches 2,001. That changes earlier input and can break cache reuse. For a visual review, send one comparison sheet and ask for a verdict even if a panel is missing.
+
+## Idle compaction
+
+In a terminal, omp can compact a quiet session shortly before its prompt cache expires (`compaction.idleMethodOrder` with a method that needs a warm cache, such as `remote` or `soft`). The compaction then reads the cache instead of writing it again. Over ACP, stock omp never starts that timer, and T3 closes a quiet session after about two minutes, long before a one-hour cache expires.
+
+The bridge turns on omp's idle maintenance in ACP sessions without the idle recap. While a compaction is due or running, omp sends the notification `_omp/idle_hold` with `{ sessionId, until }`. `until` is the time in epoch milliseconds when the timer fires, or a later bound while the compaction runs. A final notification with `until: null` ends the hold. Sessions below `compaction.idleThresholdTokens`, and routes whose cache never expires, arm no timer and send no hold.
+
+A stock T3 ignores the notification and closes the session on its usual schedule. Holding the session needs a T3 build that handles `_omp/idle_hold` by delaying the idle release. That T3 change is not upstream. With such a build, an idle session keeps its omp process (several hundred MB) until the compaction has run, at most four hours. `bun test/acp-idle-hold.ts <launcher> [model]` checks the notifications against a live model with a one-minute timer and costs a cent or two.
 
 ## After an omp release
 

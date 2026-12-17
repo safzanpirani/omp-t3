@@ -8,7 +8,21 @@
  import { ACP_TERMINAL_AUTH_FLAG } from "./terminal-auth";
  import { cfgDisabledExtensions, cfgExtensions } from "../../extensibility/settings";
  import {
-@@ -1099,7 +1100,8 @@
+@@ -396,7 +397,12 @@
+ }
+ 
+ type AcpLifetimeNotification = {
+-	method: "_omp/compaction/start" | "_omp/compaction/end" | "_omp/retry/start" | "_omp/retry/end";
++	method:
++		| "_omp/compaction/start"
++		| "_omp/compaction/end"
++		| "_omp/retry/start"
++		| "_omp/retry/end"
++		| "_omp/idle_hold";
+ 	params: Record<string, unknown>;
+ };
+ 
+@@ -1099,7 +1105,8 @@
  		return {
  			protocolVersion: PROTOCOL_VERSION,
  			agentInfo: {
@@ -18,7 +32,7 @@
  				title: "omp",
  				version: VERSION,
  			},
-@@ -2069,8 +2071,10 @@
+@@ -2069,8 +2076,10 @@
  		const record = this.#createManagedSessionRecord(session, setToolUIContext, protocolSessionId);
  		// Registered before extensions start: a `session_start` handler can already replace the durable session.
  		session.registerSessionChangeCallback(() => this.#rememberHandleSession(record));
@@ -30,7 +44,7 @@
  			isToolCallPublished(toolCallId, toolName, customWireName, emittedName) {
  				const entry = record.promptTurn?.publishedToolCalls.get(toolCallId);
  				return entry && (entry.name === toolName || entry.name === customWireName || entry.name === emittedName)
-@@ -2082,6 +2086,7 @@
+@@ -2082,6 +2091,7 @@
  			},
  			get deferAgentInitiatedTurns() {
  				const promptTurn = record.promptTurn;
@@ -38,7 +52,29 @@
  				return !promptTurn || promptTurn.settled || promptTurn.cancelRequested;
  			},
  		});
-@@ -2273,12 +2278,14 @@
+@@ -2094,6 +2104,21 @@
+ 				this.#handleLifetimeEvent(record, event);
+ 			});
+ 			record.lifetimeUnsubscribe = unsubscribeEvents;
++			if (process.env.OMP_TASK_BACKEND === "t3") {
++				// T3 closes a quiet session after a couple of minutes. `_omp/idle_hold` asks it to keep
++				// this one open until idle compaction has run while the prompt cache is still warm.
++				session.enableIdleMaintenance({
++					recap: false,
++					onCompactionHold: until => {
++						const notification: AcpLifetimeNotification = {
++							method: "_omp/idle_hold",
++							params: { sessionId: record.protocolSessionId, until: until ?? null },
++						};
++						if (record.lifetimeUpdatesReady) this.#deliverLifetimeNotification(record, notification);
++						else (record.pendingLifetimeNotifications ??= []).push(notification);
++					},
++				});
++			}
+ 			await this.#configureExtensions(record);
+ 			await this.#configureMcpServers(record, mcpServers);
+ 			this.#sessions.set(record.protocolSessionId, record);
+@@ -2273,12 +2298,14 @@
  			return;
  		}
  
@@ -55,7 +91,7 @@
  			record.toolArgsById.set(event.toolCallId, event.args);
  		}
  
-@@ -2296,13 +2303,16 @@
+@@ -2296,13 +2323,16 @@
  			event.type === "message_update" &&
  			event.message.role === "assistant" &&
  			event.assistantMessageEvent.type === "error";
@@ -79,7 +115,7 @@
  			if (!this.#canDeliver(record, promptTurn)) return;
  			if (notification.update.sessionUpdate === "tool_call") {
  				record.openToolCallIds.add(notification.update.toolCallId);
-@@ -2333,7 +2343,7 @@
+@@ -2333,7 +2363,7 @@
  			await delivery;
  		}
  		if (!this.#canDeliver(record, promptTurn)) return;
@@ -88,33 +124,6 @@
  			record.toolArgsById.delete(event.toolCallId);
  		}
  		this.#clearLiveAssistantMessageAfterEvent(record, event);
---- a/packages/coding-agent/src/task/index.ts
-+++ b/packages/coding-agent/src/task/index.ts
-@@ -40,6 +40,7 @@
- import { IrcBus } from "../irc/bus";
- import { isSessionIrcEnabled } from "../irc/messaging";
- import { isReadOnlyAgent } from "./read-only-policy";
-+import { runTaskViaT3, t3BackendActive } from "./t3-backend";
- import { formatTaskResultSummary } from "./result-summary";
- import { isScoutSpawnable, resolveSpawnPolicy } from "./spawn-policy";
- import { type AgentDefinition, canSpawnAtDepth, getTaskSchema, type TaskToolSchemaInstance } from "./types";
-@@ -876,6 +877,7 @@
- 		stream: {
- 			open: async context => {
- 				if (!cfgTaskSpeculativeLaunch.get(this.session.settings) || !this.#isBatchEnabled()) return undefined;
-+				if (t3BackendActive(this.session)) return undefined;
- 				const id = context.parentToolCallId;
- 				const session = new TaskLaunchSession({
- 					authorizer: context.coordinator,
-@@ -1235,6 +1237,8 @@
- 			);
- 		}
- 		const policies = preflights.map(preflight => preflight.policy!);
-+		const t3Result = await runTaskViaT3(this.session, toolCallId, normalizedSpawnParams, policies, signal);
-+		if (t3Result) return t3Result as AgentToolResult<TaskToolDetails>;
- 		const itemBlocking = policies.map(policy => policy.effectiveAgent.blocking === true);
- 
- 		// Execution mode is per item: an item whose agent type declares
 --- a/packages/coding-agent/src/session/agent-session.ts
 +++ b/packages/coding-agent/src/session/agent-session.ts
 @@ -672,6 +672,7 @@
@@ -159,3 +168,145 @@
  		// Step the mid-run todo counter synchronously, BEFORE any await in this
  		// handler. The agent loop's next-turn `getAsideMessages` poll can run
  		// before queued microtasks drain, so `#takeMidRunTodoNudge` MUST see the
+--- a/packages/coding-agent/src/session/idle-maintenance.ts
++++ b/packages/coding-agent/src/session/idle-maintenance.ts
+@@ -34,6 +34,14 @@
+ 	scheduledTurn?: () => boolean;
+ 	/** Receives each nonblank recap reply, after it has been journaled to the history database. */
+ 	onRecap?: (recap: string) => void;
++	/** False skips the idle recap for owners that cannot show one (ACP). Default true. */
++	recap?: boolean;
++	/**
++	 * Receives the time (epoch ms) until which idle compaction needs this session kept open: the armed
++	 * timer's due time, a later bound while the compaction runs, and `undefined` once nothing is owed.
++	 * Lets an owner that closes idle sessions on its own schedule hold one until its compaction ran.
++	 */
++	onCompactionHold?: (until: number | undefined) => void;
+ }
+ 
+ /** The session surface idle maintenance reads and drives. */
+@@ -60,6 +68,8 @@
+ 
+ const RECAP_MIN_SECONDS = 1;
+ const RECAP_MAX_SECONDS = 3600;
++/** How long an owner should keep the session open while a started idle compaction runs (its timeout is 5 min). */
++const IDLE_COMPACTION_RUN_HOLD_MS = 15 * 60_000;
+ 
+ /** Only the idle-compaction inputs: unrelated `compaction.*` changes must not restart a deadline. */
+ const cfgIdleCompaction = combine({
+@@ -86,6 +96,11 @@
+ 	#recapRun: AbortController | undefined;
+ 	#recapTimer: NodeJS.Timeout | undefined;
+ 	#compactionTimer: NodeJS.Timeout | undefined;
++	/** Due time of the armed compaction timer. */
++	#compactionDueAt: number | undefined;
++	/** Idle compaction started by the timer and not yet settled. */
++	#compactionRunning = false;
++	#reportedHold: number | undefined;
+ 	#disposed = false;
+ 
+ 	constructor(session: IdleMaintenanceSession, options: IdleMaintenanceOptions) {
+@@ -147,6 +162,18 @@
+ 		clearTimeout(this.#compactionTimer);
+ 		this.#recapTimer = undefined;
+ 		this.#compactionTimer = undefined;
++		this.#compactionDueAt = undefined;
++		this.#reportHold();
++	}
++
++	#reportHold(): void {
++		const report = this.#options.onCompactionHold;
++		if (!report) return;
++		const until =
++			!this.#disposed && this.#compactionRunning ? Date.now() + IDLE_COMPACTION_RUN_HOLD_MS : this.#compactionDueAt;
++		if (until === this.#reportedHold) return;
++		this.#reportedHold = until;
++		report(until);
+ 	}
+ 
+ 	#cancelRecap(): void {
+@@ -166,7 +193,12 @@
+ 	}
+ 
+ 	#recapWanted(): boolean {
+-		return cfgRecap.get(this.#session.settings).enabled && !this.#isBlocked() && this.#isSettled();
++		return (
++			this.#options.recap !== false &&
++			cfgRecap.get(this.#session.settings).enabled &&
++			!this.#isBlocked() &&
++			this.#isSettled()
++		);
+ 	}
+ 
+ 	#contextTokens(): number {
+@@ -203,7 +235,7 @@
+ 
+ 	/** Start the recap delay, if this quiet stretch still owes a recap. */
+ 	#armRecap(): void {
+-		if (!this.#pending?.recap || this.#recapRun) return;
++		if (!this.#pending?.recap || this.#recapRun || this.#options.recap === false) return;
+ 		const recap = cfgRecap.get(this.#session.settings);
+ 		if (!recap.enabled) return;
+ 		const seconds = Math.max(RECAP_MIN_SECONDS, Math.min(RECAP_MAX_SECONDS, recap.idleSeconds));
+@@ -229,10 +261,18 @@
+ 		if (!decision.shouldRun || decision.mode !== "idle-timer") return;
+ 		this.#compactionTimer = setTimeout(() => this.#onCompactionDue(), decision.delayMs);
+ 		this.#compactionTimer.unref?.();
++		this.#compactionDueAt = Date.now() + decision.delayMs;
++		this.#reportHold();
+ 	}
+ 
+ 	#onCompactionDue(): void {
+ 		this.#compactionTimer = undefined;
++		this.#compactionDueAt = undefined;
++		this.#startDueCompaction();
++		this.#reportHold();
++	}
++
++	#startDueCompaction(): void {
+ 		const pending = this.#pending;
+ 		if (!pending?.compaction) return;
+ 		// Blocked work stays owed: the owner's refresh re-arms it. Busy means the stretch is not over after all.
+@@ -252,9 +292,14 @@
+ 		});
+ 		if (!decision.shouldRun) return;
+ 		this.#complete(pending, "compaction");
++		this.#compactionRunning = true;
+ 		this.#session
+ 			.runIdleCompaction({ methods: decision.methods, trigger: "idle-timer" })
+-			.catch(error => logger.warn("Idle compaction failed", { error: String(error) }));
++			.catch(error => logger.warn("Idle compaction failed", { error: String(error) }))
++			.finally(() => {
++				this.#compactionRunning = false;
++				this.#reportHold();
++			});
+ 	}
+ 
+ 	#onRecapDue(): void {
+--- a/packages/coding-agent/src/task/index.ts
++++ b/packages/coding-agent/src/task/index.ts
+@@ -40,6 +40,7 @@
+ import { IrcBus } from "../irc/bus";
+ import { isSessionIrcEnabled } from "../irc/messaging";
+ import { isReadOnlyAgent } from "./read-only-policy";
++import { runTaskViaT3, t3BackendActive } from "./t3-backend";
+ import { formatTaskResultSummary } from "./result-summary";
+ import { isScoutSpawnable, resolveSpawnPolicy } from "./spawn-policy";
+ import { type AgentDefinition, canSpawnAtDepth, getTaskSchema, type TaskToolSchemaInstance } from "./types";
+@@ -876,6 +877,7 @@
+ 		stream: {
+ 			open: async context => {
+ 				if (!cfgTaskSpeculativeLaunch.get(this.session.settings) || !this.#isBatchEnabled()) return undefined;
++				if (t3BackendActive(this.session)) return undefined;
+ 				const id = context.parentToolCallId;
+ 				const session = new TaskLaunchSession({
+ 					authorizer: context.coordinator,
+@@ -1235,6 +1237,8 @@
+ 			);
+ 		}
+ 		const policies = preflights.map(preflight => preflight.policy!);
++		const t3Result = await runTaskViaT3(this.session, toolCallId, normalizedSpawnParams, policies, signal);
++		if (t3Result) return t3Result as AgentToolResult<TaskToolDetails>;
+ 		const itemBlocking = policies.map(policy => policy.effectiveAgent.blocking === true);
+ 
+ 		// Execution mode is per item: an item whose agent type declares
