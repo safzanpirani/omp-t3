@@ -6,6 +6,7 @@ A small layer on top of [omp](https://github.com/can1357/oh-my-pi) for people wh
 2. omp resumes on its own when a background job finishes after its turn ended (an async `bash` job, an `eval` agent, an advisor note). Stock omp keeps that result until your next message when it runs over ACP.
 3. When a model gets stuck repeating the same inspections, the bridge requests a text answer without tools. The model can give its verdict. New prompts restore tool access.
 4. Idle compaction runs over ACP. omp asks T3 to keep a quiet session open until its idle timer has compacted it while the prompt cache is still warm.
+5. A message you send while the agent waits on background work it started reaches the model at once. omp keeps a prompt open until its background jobs end, so stock omp answers such a steer with `promptRequired`, and T3 can only queue the message until the job finishes (you see it queued until you press Stop).
 
 omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEND=t3` environment variable is set, and only the launcher this repo installs sets it.
 
@@ -17,8 +18,10 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 | `omp-t3.patch` | Hooks in the task runner, ACP bridge and agent session. |
 | `t3-image-loop.ts` | Detects repeated image reads and inspection cycles by content. Copied into `src/session/`. |
 | `omp-t3-update` | Installs omp from npm at a given version, applies the patch, copies the backend, checks that it starts, and writes the launcher. |
+| `omp-t3-port` | Ports `omp-t3.patch` to a new omp release by 3-way merge (see After an omp release). |
+| `PATCH_BASE` | The omp version `omp-t3.patch` was made against. |
 | `t3-tool-calls.ts` | Per-call ACP tool ids and late tool updates. Copied into omp as `src/modes/acp/t3-tool-calls.ts`. |
-| `test/` | Unit tests for tool calls and image loops, plus two live ACP harnesses that use a few cents of Haiku per run: `acp-late-tool-updates.ts` and `acp-idle-hold.ts`. |
+| `test/` | Unit tests for tool calls and image loops; two live ACP harnesses that use a few cents of Haiku per run (`acp-late-tool-updates.ts`, `acp-idle-hold.ts`); and `acp-steer-paused-run.ts`, which needs no credentials (a local model endpoint) and takes about 75 s. |
 
 ## Install
 
@@ -27,7 +30,7 @@ You need Bun, `patch`, and T3 Code with its MCP tools enabled for agents (the de
 ```sh
 git clone https://github.com/safzanpirani/omp-t3 ~/omp-t3
 ~/omp-t3/omp-t3-update                   # same version as the omp on your PATH
-~/omp-t3/omp-t3-update --version 19.7.0  # version targeted by the current patch
+~/omp-t3/omp-t3-update --version 19.8.4  # version targeted by the current patch
 ```
 
 This builds the patched omp in a staging directory, checks that it starts, then installs it as `~/.local/opt/omp-t3/<version>`, points `~/.local/opt/omp-t3/current` at it and writes `~/.local/bin/omp-t3`. A failed build leaves the installed one in place. A throwaway install sets both `OMP_T3_ROOT` (install root) and `OMP_T3_LAUNCHER` (launcher path); setting only one is refused, so a test build cannot touch the live install.
@@ -65,6 +68,8 @@ omp keeps a prompt open while it waits on its own background work, such as an as
 
 This bridge keeps late updates from moving replies between attempts. It does not change T3's folding policy. A client that negotiates omp's `_session/steering` can inject a message at the next tool boundary without cancelling a running command. Check the client's attempt count and whether the original command finished when testing that behavior.
 
+A steer can also arrive after the model has answered while the prompt still waits on its background work: omp has paused the run until the work ends, and the open prompt keeps T3 from submitting a new one. Stock omp answers `promptRequired` there, so T3 queued the message until the job finished. The patch resumes the paused run with the message instead (`AgentSession.resumePausedRunWith`) and answers `injected`; the reply streams under the still-open prompt, and the job's own result follows when it ends. `bun test/acp-steer-paused-run.ts <launcher>` checks this without credentials in about 75 seconds.
+
 T3 keys a tool row by its tool-call id and moves the row into whichever attempt sends an update for that id. A background job keeps sending updates for the tool call that started it, and providers that number tool calls per response (`functions.bash:0`) reuse ids across prompts. Either moved an old row into the new attempt, and T3 drew the superseded attempt's fold at the old row's place higher up the thread, so the new attempt's reply looked gone. `t3-tool-calls.ts` prevents both:
 
 - each tool call gets its own ACP id: omp's id the first time, `<id>~<n>` when the session already used it (ids in a resumed session's history count), and permission requests carry the same id as the row;
@@ -96,7 +101,7 @@ A stock T3 ignores the notification and closes the session on its usual schedule
 
 Run `omp-t3-update` again. New T3 threads use the new build. Existing threads keep their process until it restarts. You do not need to change the T3 provider configuration for a launcher update. Editing that configuration can restart every session on the provider.
 
-If it exits with code 2, port the conflicting hunks to the new release. Preserve the task dispatch and speculative launch guards, ACP tool IDs and background continuation, and the session's image loop reset, observation and tool-choice hooks. Regenerate `omp-t3.patch` with paths relative to `packages/coding-agent/` including that prefix. Run `bun test test/` and smoke-test a throwaway install before updating the live launcher.
+If it exits with code 2, run `./omp-t3-port <new version>`. It downloads the stock sources of the version in `PATCH_BASE` and of the new one, and replays the patch as a 3-way merge in a scratch git repo. A clean merge needs nothing else; otherwise it prints the conflicted files, and you resolve them there. Then `./omp-t3-port --save <new version>` rewrites `omp-t3.patch` and `PATCH_BASE`. While resolving, preserve the task dispatch and speculative launch guards, ACP tool IDs and background continuation, the paused-run steer, and the session's image loop reset, observation and tool-choice hooks. Run `bun test test/`, `bun test/acp-steer-paused-run.ts` against a throwaway install, and smoke-test it before updating the live launcher.
 
 ## Limits
 

@@ -34,7 +34,8 @@ log() { printf 'omp-t3-update: %s\n' "$*" >&2; }
 die() { log "$*"; exit 1; }
 version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 
-bun_bin="$(command -v bun || true)"
+# OMP_T3_BUN pins the Bun the launcher runs omp with (the omp installer passes its own choice).
+bun_bin="${OMP_T3_BUN:-$(command -v bun || true)}"
 [ -n "$bun_bin" ] || bun_bin="$HOME/.bun/bin/bun"
 [ -x "$bun_bin" ] || die "bun not found"
 command -v patch >/dev/null || die "patch not found"

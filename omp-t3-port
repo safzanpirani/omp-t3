@@ -1,0 +1,65 @@
+#!/bin/bash
+# Port omp-t3.patch from the omp version in PATCH_BASE to a newer one with a real 3-way merge.
+#   omp-t3-port 19.9.0          stage old and new stock sources, cherry-pick the patch; prints conflicts
+#   omp-t3-port --save 19.9.0   after resolving them in the printed directory: rewrite omp-t3.patch, set PATCH_BASE
+# Then run ./omp-t3-update --version 19.9.0 (it refuses a patch that does not apply) and the tests in test/.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+die() { echo "omp-t3-port: $*" >&2; exit 1; }
+save=0
+[[ ${1:-} == --save ]] && { save=1; shift; }
+[[ $# -eq 1 && $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Usage: omp-t3-port [--save] <omp version>' >&2; exit 2; }
+new=$1
+old=$(cat "$here/PATCH_BASE")
+work=${TMPDIR:-/tmp}/omp-t3-port-$new
+pkg=packages/coding-agent
+files=$(sed -n 's#^+++ b/\(packages/coding-agent/.*\)$#\1#p' "$here/omp-t3.patch")
+[[ -n $files ]] || die "no files in omp-t3.patch"
+
+if [[ $save == 1 ]]; then
+  [[ -d $work/repo/.git ]] || die "no port in $work; run omp-t3-port $new first"
+  cd "$work/repo"
+  git diff --name-only --diff-filter=U | grep -q . && die "unresolved: $(git diff --name-only --diff-filter=U | tr '\n' ' ')"
+  # shellcheck disable=SC2086
+  grep -n -e '^<<<<<<< ' -e '^>>>>>>> ' $files && die "conflict markers remain"
+  git add -A
+  git -c core.hooksPath=/dev/null commit -qm "omp-t3 on $new" --allow-empty
+  git diff --no-prefix "stock-$new" HEAD -- $pkg |
+    sed -e "s#^diff --git $pkg/\(.*\) $pkg/\(.*\)\$#diff --git a/$pkg/\1 b/$pkg/\2#" \
+        -e "s#^--- $pkg/#--- a/$pkg/#" -e "s#^+++ $pkg/#+++ b/$pkg/#" > "$here/omp-t3.patch"
+  printf '%s\n' "$new" > "$here/PATCH_BASE"
+  echo "omp-t3.patch now targets omp $new; next: ./omp-t3-update --version $new"
+  exit 0
+fi
+
+[[ $new != "$old" ]] || die "omp-t3.patch already targets $new"
+rm -rf "$work"
+mkdir -p "$work/repo/$pkg"
+stage() {  # stock pi-coding-agent sources of one version into the repo, then commit them
+  local v=$1
+  ( cd "$work" && npm pack --silent "@oh-my-pi/pi-coding-agent@$v" >/dev/null ) || die "npm pack $v failed"
+  rm -rf "$work/package" "$work/repo/$pkg"
+  tar -xzf "$work/oh-my-pi-pi-coding-agent-$v.tgz" -C "$work"
+  mkdir -p "$work/repo/$pkg"
+  for f in $files; do
+    mkdir -p "$work/repo/$(dirname "$f")"
+    cp "$work/package/${f#$pkg/}" "$work/repo/$f" 2>/dev/null || true  # a file new in the patch has no stock copy
+  done
+  git -C "$work/repo" add -A
+  git -C "$work/repo" -c core.hooksPath=/dev/null commit -qm "stock $v" --allow-empty
+  git -C "$work/repo" tag "stock-$v"
+}
+git -C "$work/repo" init -q -b main
+stage "$old"
+git -C "$work/repo" checkout -q -b patched
+git -C "$work/repo" apply "$here/omp-t3.patch" || die "omp-t3.patch does not apply to its own base $old"
+git -C "$work/repo" add -A && git -C "$work/repo" -c core.hooksPath=/dev/null commit -qm "omp-t3 on $old"
+git -C "$work/repo" checkout -q main
+stage "$new"
+if git -C "$work/repo" -c core.hooksPath=/dev/null cherry-pick patched >/dev/null 2>&1; then
+  echo "applied cleanly; run: omp-t3-port --save $new"
+else
+  echo "conflicts in $work/repo (resolve, then: omp-t3-port --save $new):"
+  git -C "$work/repo" diff --name-only --diff-filter=U
+  exit 1
+fi

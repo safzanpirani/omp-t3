@@ -1,6 +1,8 @@
+diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
+index 6f471d4..c069793 100644
 --- a/packages/coding-agent/src/modes/acp/acp-agent.ts
 +++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
-@@ -120,6 +120,7 @@
+@@ -129,6 +129,7 @@ import {
  	mapAgentSessionEventToAcpSessionUpdates,
  	normalizeReplayToolArguments,
  } from "./acp-event-mapper";
@@ -8,7 +10,16 @@
  import { ACP_TERMINAL_AUTH_FLAG } from "./terminal-auth";
  import { cfgDisabledExtensions, cfgExtensions } from "../../extensibility/settings";
  import {
-@@ -396,7 +397,12 @@
+@@ -226,6 +227,8 @@ type PromptTurnState = {
+ 	abortController: AbortController;
+ 	cancelRequested: boolean;
+ 	settled: boolean;
++	/** A completed prompt dispatch can leave its run open across pauses and wake turns. */
++	dispatched?: boolean;
+ 	settlementHandler: Promise<void> | undefined;
+ 	latestTerminalOutcome: PromptResponse["stopReason"] | RequestError | undefined;
+ 	promptEventHandlers: Set<Promise<void>>;
+@@ -405,7 +408,12 @@ function steeringQueueFromMeta(meta: unknown): "steering" | "followUp" {
  }
  
  type AcpLifetimeNotification = {
@@ -22,7 +33,7 @@
  	params: Record<string, unknown>;
  };
  
-@@ -1099,7 +1105,8 @@
+@@ -1108,7 +1116,8 @@ export class AcpAgent implements Agent {
  		return {
  			protocolVersion: PROTOCOL_VERSION,
  			agentInfo: {
@@ -32,7 +43,42 @@
  				title: "omp",
  				version: VERSION,
  			},
-@@ -2069,8 +2076,10 @@
+@@ -1385,7 +1394,9 @@ export class AcpAgent implements Agent {
+ 				// failure for the wire instead of letting transport.ts wrap it as a generic
+ 				// -32603 internal error.
+ 				const owningTurn = record.promptTurn;
+-				this.#runPromptOrCommand(record, converted.text, converted.images).catch((error: unknown) => {
++				this.#runPromptOrCommand(record, converted.text, converted.images).then(() => {
++					owningTurn.dispatched = true;
++				}, (error: unknown) => {
+ 					if (!this.#ownsSettlement(record, owningTurn)) {
+ 						logger.debug("ACP prompt run rejected after cancel/supersede", { error });
+ 						return;
+@@ -1915,10 +1926,23 @@ export class AcpAgent implements Agent {
+ 			throw RequestError.invalidParams({ method: SESSION_STEERING_METHOD }, "prompt is empty");
+ 		}
+ 		const queue = steeringQueueFromMeta(params._meta);
++		const open = record.promptTurn;
+ 
+ 		try {
+ 			const admitted = await record.session.joinActiveTurn(converted.text, converted.images, { queue });
+ 			if (!admitted) {
++				// A reserved slot alone does not own a paused run: a command can still be
++				// dispatching over an autonomous wake. After dispatch the same prompt owns
++				// both the pause and any continuation until its terminal handler starts.
++				if (
++					process.env.OMP_TASK_BACKEND === "t3" &&
++					open?.dispatched &&
++					!open.settlementHandler &&
++					this.#ownsSettlement(record, open) &&
++					(await record.session.resumePausedRunWith(converted.text, converted.images, { queue }))
++				) {
++					return { outcome: "injected", queue };
++				}
+ 				// Not admitted only when no client prompt owns the turn:
+ 				// idle (nothing to inject into — the host resubmits
+ 				// through `session/prompt` as a fresh turn), an autonomous
+@@ -2085,8 +2109,10 @@ export class AcpAgent implements Agent {
  		const record = this.#createManagedSessionRecord(session, setToolUIContext, protocolSessionId);
  		// Registered before extensions start: a `session_start` handler can already replace the durable session.
  		session.registerSessionChangeCallback(() => this.#rememberHandleSession(record));
@@ -44,7 +90,7 @@
  			isToolCallPublished(toolCallId, toolName, customWireName, emittedName) {
  				const entry = record.promptTurn?.publishedToolCalls.get(toolCallId);
  				return entry && (entry.name === toolName || entry.name === customWireName || entry.name === emittedName)
-@@ -2082,6 +2091,7 @@
+@@ -2098,6 +2124,7 @@ export class AcpAgent implements Agent {
  			},
  			get deferAgentInitiatedTurns() {
  				const promptTurn = record.promptTurn;
@@ -52,7 +98,7 @@
  				return !promptTurn || promptTurn.settled || promptTurn.cancelRequested;
  			},
  		});
-@@ -2094,6 +2104,21 @@
+@@ -2110,6 +2137,21 @@ export class AcpAgent implements Agent {
  				this.#handleLifetimeEvent(record, event);
  			});
  			record.lifetimeUnsubscribe = unsubscribeEvents;
@@ -74,7 +120,7 @@
  			await this.#configureExtensions(record);
  			await this.#configureMcpServers(record, mcpServers);
  			this.#sessions.set(record.protocolSessionId, record);
-@@ -2273,12 +2298,14 @@
+@@ -2290,12 +2332,14 @@ export class AcpAgent implements Agent {
  			return;
  		}
  
@@ -91,7 +137,7 @@
  			record.toolArgsById.set(event.toolCallId, event.args);
  		}
  
-@@ -2296,13 +2323,16 @@
+@@ -2313,13 +2357,16 @@ export class AcpAgent implements Agent {
  			event.type === "message_update" &&
  			event.message.role === "assistant" &&
  			event.assistantMessageEvent.type === "error";
@@ -115,7 +161,7 @@
  			if (!this.#canDeliver(record, promptTurn)) return;
  			if (notification.update.sessionUpdate === "tool_call") {
  				record.openToolCallIds.add(notification.update.toolCallId);
-@@ -2333,7 +2363,7 @@
+@@ -2350,7 +2397,7 @@ export class AcpAgent implements Agent {
  			await delivery;
  		}
  		if (!this.#canDeliver(record, promptTurn)) return;
@@ -124,17 +170,19 @@
  			record.toolArgsById.delete(event.toolCallId);
  		}
  		this.#clearLiveAssistantMessageAfterEvent(record, event);
+diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
+index c8f6796..fdec63c 100644
 --- a/packages/coding-agent/src/session/agent-session.ts
 +++ b/packages/coding-agent/src/session/agent-session.ts
-@@ -672,6 +672,7 @@
+@@ -686,6 +686,7 @@ import {
  } from "./session-tools";
  import { resolveWebsocketPreference } from "./settings-stream-fn";
  import { ToolChoiceQueue } from "./tool-choice-queue";
 +import { ImageReadLoop } from "./t3-image-loop";
  import { planTurnPersistence, sameMessageContent, sessionMessagePersistenceKey } from "./turn-persistence";
- import { TurnRecovery, type TurnRecoveryHost } from "./turn-recovery";
+ import { type TextOutputSink, TurnRecovery, type TurnRecoveryHost } from "./turn-recovery";
  import { type IdleDelivery, YieldQueue, yieldQueueStaleMessage } from "./yield-queue";
-@@ -1508,6 +1509,7 @@
+@@ -1554,6 +1555,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  	#promptDropped: ((prompt: DroppedPrompt) => void) | undefined;
  	#titleGenerationAbortController = new AbortController();
  	#toolChoiceQueue = new ToolChoiceQueue();
@@ -142,7 +190,7 @@
  
  	readonly #bash: BashRunner;
  
-@@ -4199,6 +4201,8 @@
+@@ -4288,6 +4290,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  	nextToolChoiceDirective(): ToolChoiceDirective | undefined {
  		const hard = this.#nextHardToolChoice();
  		if (hard !== undefined) return hard;
@@ -151,7 +199,7 @@
  		const head = this.#toolChoiceQueue.peekPendingHead();
  		if (head !== undefined) {
  			const toolCommands = this.#tools.activeToolCommands;
-@@ -5875,6 +5879,7 @@
+@@ -6102,6 +6106,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		// A fresh run supersedes the previously settled (and pruned) refusal
  		// turn: state-based lookups take over again.
  		if (event.type === "agent_start") {
@@ -159,7 +207,7 @@
  			this.#activeAgentPromptGeneration = eventPromptGeneration;
  			// A run resumed from an unpaired assistant tail (retry of a failed tool
  			// batch) executes that turn's calls without a new message_end.
-@@ -5893,6 +5898,8 @@
+@@ -6120,6 +6125,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		// This must happen before event fan-out awaits: streamed tool-call deltas
  		// can otherwise queue validation that a delayed turn-start reset erases.
  		if (event.type === "turn_start") this.#streamingEditGuard.reset();
@@ -168,9 +216,53 @@
  		// Step the mid-run todo counter synchronously, BEFORE any await in this
  		// handler. The agent loop's next-turn `getAsideMessages` poll can run
  		// before queued microtasks drain, so `#takeMidRunTodoNudge` MUST see the
+@@ -12964,6 +12971,32 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+ 		});
+ 	}
+ 
++	/**
++	 * omp-t3: steer the open ACP prompt's run after its dispatch bracket ended.
++	 * A job or an earlier steer may already have resumed the loop. Hold the run
++	 * through input preparation so its last wake cannot settle the client prompt
++	 * before the enqueue. Stop still invalidates the submission via promptGeneration.
++	 */
++	async resumePausedRunWith(
++		text: string,
++		images?: ImageContent[],
++		options?: { queue?: "steering" | "followUp" },
++	): Promise<boolean> {
++		const run = this.#runEnded;
++		if (!run || this.#abortInProgress || this.#isDisposed) return false;
++		if (text.startsWith("/")) this.#throwIfExtensionCommand(text);
++		const mode = options?.queue === "followUp" ? "followUp" : "steer";
++		const promptGeneration = this.#promptGeneration;
++		return this.#admitSubmission(() => {
++			if (this.#runEnded !== run || this.#promptGeneration !== promptGeneration) return Promise.resolve(false);
++			return this.#queueUserMessage(expandPromptTemplate(text, [...this.#promptTemplates]), images, mode, {
++				timestamp: Date.now(),
++				rawText: text,
++				promptGeneration,
++			});
++		});
++	}
++
+ 	/**
+ 	 * Hold steer, follow-up and IRC wake turns across a teardown. Mode exits
+ 	 * resume queued input with the restored tools; a rewind discards it.
+@@ -13055,6 +13088,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+ 				images,
+ 				audios: options?.audios,
+ 			}));
++		// Stop during input preparation must not re-enable advisor auto-resume below.
++		if (options?.promptGeneration !== undefined && this.#promptGeneration !== options.promptGeneration) return false;
+ 		const richText = input.richText;
+ 		const notice =
+ 			!options?.preparedInput && attribution === "user"
+diff --git a/packages/coding-agent/src/session/idle-maintenance.ts b/packages/coding-agent/src/session/idle-maintenance.ts
+index 71ee83f..ecc5ee2 100644
 --- a/packages/coding-agent/src/session/idle-maintenance.ts
 +++ b/packages/coding-agent/src/session/idle-maintenance.ts
-@@ -34,6 +34,14 @@
+@@ -34,6 +34,14 @@ export interface IdleMaintenanceOptions {
  	scheduledTurn?: () => boolean;
  	/** Receives each nonblank recap reply, after it has been journaled to the history database. */
  	onRecap?: (recap: string) => void;
@@ -185,7 +277,7 @@
  }
  
  /** The session surface idle maintenance reads and drives. */
-@@ -60,6 +68,8 @@
+@@ -60,6 +68,8 @@ export type IdleMaintenanceSession = SessionSettleState &
  
  const RECAP_MIN_SECONDS = 1;
  const RECAP_MAX_SECONDS = 3600;
@@ -194,7 +286,7 @@
  
  /** Only the idle-compaction inputs: unrelated `compaction.*` changes must not restart a deadline. */
  const cfgIdleCompaction = combine({
-@@ -86,6 +96,11 @@
+@@ -86,6 +96,11 @@ export class IdleMaintenance {
  	#recapRun: AbortController | undefined;
  	#recapTimer: NodeJS.Timeout | undefined;
  	#compactionTimer: NodeJS.Timeout | undefined;
@@ -206,7 +298,7 @@
  	#disposed = false;
  
  	constructor(session: IdleMaintenanceSession, options: IdleMaintenanceOptions) {
-@@ -147,6 +162,18 @@
+@@ -147,6 +162,18 @@ export class IdleMaintenance {
  		clearTimeout(this.#compactionTimer);
  		this.#recapTimer = undefined;
  		this.#compactionTimer = undefined;
@@ -225,7 +317,7 @@
  	}
  
  	#cancelRecap(): void {
-@@ -166,7 +193,12 @@
+@@ -166,7 +193,12 @@ export class IdleMaintenance {
  	}
  
  	#recapWanted(): boolean {
@@ -239,7 +331,7 @@
  	}
  
  	#contextTokens(): number {
-@@ -203,7 +235,7 @@
+@@ -203,7 +235,7 @@ export class IdleMaintenance {
  
  	/** Start the recap delay, if this quiet stretch still owes a recap. */
  	#armRecap(): void {
@@ -248,7 +340,7 @@
  		const recap = cfgRecap.get(this.#session.settings);
  		if (!recap.enabled) return;
  		const seconds = Math.max(RECAP_MIN_SECONDS, Math.min(RECAP_MAX_SECONDS, recap.idleSeconds));
-@@ -229,10 +261,18 @@
+@@ -229,10 +261,18 @@ export class IdleMaintenance {
  		if (!decision.shouldRun || decision.mode !== "idle-timer") return;
  		this.#compactionTimer = setTimeout(() => this.#onCompactionDue(), decision.delayMs);
  		this.#compactionTimer.unref?.();
@@ -267,7 +359,7 @@
  		const pending = this.#pending;
  		if (!pending?.compaction) return;
  		// Blocked work stays owed: the owner's refresh re-arms it. Busy means the stretch is not over after all.
-@@ -252,9 +292,14 @@
+@@ -252,9 +292,14 @@ export class IdleMaintenance {
  		});
  		if (!decision.shouldRun) return;
  		this.#complete(pending, "compaction");
@@ -283,9 +375,11 @@
  	}
  
  	#onRecapDue(): void {
+diff --git a/packages/coding-agent/src/task/index.ts b/packages/coding-agent/src/task/index.ts
+index 3b51677..bf4de60 100644
 --- a/packages/coding-agent/src/task/index.ts
 +++ b/packages/coding-agent/src/task/index.ts
-@@ -40,6 +40,7 @@
+@@ -40,6 +40,7 @@ import { hasWaitTool } from "../tools/wait";
  import { IrcBus } from "../irc/bus";
  import { isSessionIrcEnabled } from "../irc/messaging";
  import { isReadOnlyAgent } from "./read-only-policy";
@@ -293,7 +387,7 @@
  import { formatTaskResultSummary } from "./result-summary";
  import { isScoutSpawnable, resolveSpawnPolicy } from "./spawn-policy";
  import { type AgentDefinition, canSpawnAtDepth, getTaskSchema, type TaskToolSchemaInstance } from "./types";
-@@ -876,6 +877,7 @@
+@@ -892,6 +893,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
  		stream: {
  			open: async context => {
  				if (!cfgTaskSpeculativeLaunch.get(this.session.settings) || !this.#isBatchEnabled()) return undefined;
@@ -301,7 +395,7 @@
  				const id = context.parentToolCallId;
  				const session = new TaskLaunchSession({
  					authorizer: context.coordinator,
-@@ -1235,6 +1237,8 @@
+@@ -1251,6 +1253,8 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
  			);
  		}
  		const policies = preflights.map(preflight => preflight.policy!);
