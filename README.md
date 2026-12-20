@@ -17,7 +17,8 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 | `t3-backend.ts` | The subagent backend. Copied into omp as `src/task/t3-backend.ts`. |
 | `omp-t3.patch` | Hooks in the task runner, ACP bridge and agent session. |
 | `t3-image-loop.ts` | Detects repeated image reads and inspection cycles by content. Copied into `src/session/`. |
-| `omp-t3-update` | Installs omp from npm at a given version, applies the patch, copies the backend, checks that it starts, and writes the launcher. |
+| `omp-t3-update` | Installs omp from npm at a given version, applies the patch, copies the backend, compiles the result, checks that it starts, and writes the launcher. |
+| `omp-t3-compile.ts` | Compiles an npm install of omp into one bytecode executable, like omp's release builds. |
 | `omp-t3-port` | Ports `omp-t3.patch` to a new omp release by 3-way merge (see After an omp release). |
 | `PATCH_BASE` | The omp version `omp-t3.patch` was made against. |
 | `t3-tool-calls.ts` | Per-call ACP tool ids and late tool updates. Copied into omp as `src/modes/acp/t3-tool-calls.ts`. |
@@ -34,7 +35,9 @@ git clone https://github.com/safzanpirani/omp-t3 ~/omp-t3
 ~/omp-t3/omp-t3-update --version 19.8.6  # version targeted by the current patch
 ```
 
-This builds the patched omp in a staging directory, checks that it starts, then installs it as `~/.local/opt/omp-t3/<version>`, points `~/.local/opt/omp-t3/current` at it and writes `~/.local/bin/omp-t3`. A failed build leaves the installed one in place. A throwaway install sets both `OMP_T3_ROOT` (install root) and `OMP_T3_LAUNCHER` (launcher path); setting only one is refused, so a test build cannot touch the live install.
+This builds the patched omp in a staging directory, compiles it into one executable, checks that it starts, then installs it as `~/.local/opt/omp-t3/<version>`, points `~/.local/opt/omp-t3/current` at it and writes `~/.local/bin/omp-t3`. A failed build leaves the installed one in place. A throwaway install sets both `OMP_T3_ROOT` (install root) and `OMP_T3_LAUNCHER` (launcher path); setting only one is refused, so a test build cannot touch the live install.
+
+The compile takes about a minute and adds a file of about 330 MB. The executable opens a T3 session in about half the time the TypeScript source needs: on an M1 Max with omp 19.8.6 an ACP `initialize` plus `session/new` took 0.52 s instead of 1.08 s. `omp-t3-compile.ts` mirrors omp's own `scripts/compile-binary.ts`, which only runs inside the omp monorepo, and takes the native addon, browser relay extension and docs index that the npm packages already ship. The launcher runs `current/omp` and falls back to the source when an install has no executable. If compiling fails, `omp-t3-update` warns and installs the source build; `OMP_T3_COMPILE=0` skips the step. `omp-t3-update --write-launcher` rewrites only the launcher.
 
 Then add omp to T3 as a local ACP agent: Settings, Providers, add an ACP agent with the absolute path of the launcher (for example `/Users/you/.local/bin/omp-t3`; T3 starts it without a shell, so `~` is not expanded) and the arguments `acp --model <provider/model>`. In `~/.t3/userdata/settings.json` that is a provider instance with `"driver": "acpRegistry"`, `"source": "local"`, `"commandPath"` and `"commandArgs"`.
 
