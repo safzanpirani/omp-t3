@@ -31,6 +31,18 @@ export function t3PromptOrigin(meta: unknown): T3PromptOrigin | undefined {
 	return origin === "user" || origin === "agent" || origin === "automation" ? origin : undefined;
 }
 
+/**
+ * The origin a session remembers for its later turns (self-wakes included). A prompt replaces it
+ * only once it completed: a cancelled or rejected agent prompt must not turn a person's
+ * conversation into a one-off.
+ */
+export function t3SettledOrigin(
+	remembered: T3PromptOrigin | undefined,
+	prompt: { origin: T3PromptOrigin | undefined; completed: boolean },
+): T3PromptOrigin | undefined {
+	return prompt.completed ? prompt.origin : remembered;
+}
+
 export function t3FollowUpHoldMs(input: {
 	/** User-authored prompts in the conversation, counted up to 2. */
 	userPrompts: number;

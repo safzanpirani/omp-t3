@@ -4,6 +4,7 @@ import {
 	NEW_CONVERSATION_HOLD_MS,
 	t3FollowUpHoldMs,
 	t3PromptOrigin,
+	t3SettledOrigin,
 } from "../t3-retention";
 
 describe("t3FollowUpHoldMs", () => {
@@ -57,5 +58,25 @@ describe("t3PromptOrigin", () => {
 		expect(t3PromptOrigin({})).toBeUndefined();
 		expect(t3PromptOrigin({ t3: "agent" })).toBeUndefined();
 		expect(t3PromptOrigin({ t3: { origin: "server" } })).toBeUndefined();
+	});
+});
+
+describe("t3SettledOrigin", () => {
+	test("a cancelled or rejected agent prompt after a person's prompt keeps the hold on a later self-wake", () => {
+		let remembered = t3SettledOrigin(undefined, { origin: "user", completed: true });
+		remembered = t3SettledOrigin(remembered, { origin: "agent", completed: false });
+		expect(remembered).toBe("user");
+		// The self-wake turn re-evaluates with the remembered origin; the rejected prompt left one user prompt.
+		expect(t3FollowUpHoldMs({ userPrompts: 1, lastPromptOrigin: remembered, backgroundWork: false })).toBe(
+			NEW_CONVERSATION_HOLD_MS,
+		);
+		expect(t3FollowUpHoldMs({ userPrompts: 2, lastPromptOrigin: remembered, backgroundWork: false })).toBe(
+			ESTABLISHED_CONVERSATION_HOLD_MS,
+		);
+	});
+
+	test("a completed agent prompt becomes the remembered origin", () => {
+		expect(t3SettledOrigin("user", { origin: "agent", completed: true })).toBe("agent");
+		expect(t3SettledOrigin("agent", { origin: undefined, completed: true })).toBeUndefined();
 	});
 });

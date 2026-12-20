@@ -31,7 +31,7 @@ You need Bun, `patch`, and T3 Code with its MCP tools enabled for agents (the de
 ```sh
 git clone https://github.com/safzanpirani/omp-t3 ~/omp-t3
 ~/omp-t3/omp-t3-update                   # same version as the omp on your PATH
-~/omp-t3/omp-t3-update --version 19.8.4  # version targeted by the current patch
+~/omp-t3/omp-t3-update --version 19.8.6  # version targeted by the current patch
 ```
 
 This builds the patched omp in a staging directory, checks that it starts, then installs it as `~/.local/opt/omp-t3/<version>`, points `~/.local/opt/omp-t3/current` at it and writes `~/.local/bin/omp-t3`. A failed build leaves the installed one in place. A throwaway install sets both `OMP_T3_ROOT` (install root) and `OMP_T3_LAUNCHER` (launcher path); setting only one is refused, so a test build cannot touch the live install.
