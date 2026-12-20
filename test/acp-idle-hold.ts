@@ -44,7 +44,8 @@ const child = Bun.spawn([launcher, "acp", "--model", model, "--config", overlay]
 	stdin: "pipe",
 	stdout: "pipe",
 	stderr: "ignore",
-	env: { ...process.env, OMP_TASK_BACKEND: "t3" },
+	// Isolate compaction deadlines from the longer follow-up window.
+	env: { ...process.env, OMP_TASK_BACKEND: "t3", OMP_T3_KEEP_WARM: "0" },
 });
 
 let nextId = 1;

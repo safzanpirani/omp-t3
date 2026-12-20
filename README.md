@@ -89,13 +89,17 @@ In omp 19.7.0, the official Codex route allows 2,000 images by default. The Code
 
 With `imageCountBudget: 2000` and the default eviction step, omp drops the oldest 500 images when the count reaches 2,001. That changes earlier input and can break cache reuse. For a visual review, send one comparison sheet and ask for a verdict even if a panel is missing.
 
-## Idle compaction
+## Idle sessions and compaction
 
 In a terminal, omp can compact a quiet session shortly before its prompt cache expires (`compaction.idleMethodOrder` with a method that needs a warm cache, such as `remote` or `soft`). The compaction then reads the cache instead of writing it again. Over ACP, stock omp never starts that timer, and T3 closes a quiet session after about two minutes, long before a one-hour cache expires.
 
-The bridge turns on omp's idle maintenance in ACP sessions without the idle recap. While a compaction is due or running, omp sends the notification `_omp/idle_hold` with `{ sessionId, until }`. `until` is the time in epoch milliseconds when the timer fires, or a later bound while the compaction runs. A final notification with `until: null` ends the hold. Sessions below `compaction.idleThresholdTokens`, and routes whose cache never expires, arm no timer and send no hold.
+After each completed prompt, the bridge asks T3 to keep the omp process available for follow-ups for 15 minutes. Opening a session or cancelling a prompt does not start this window. The hold uses memory and sends no model requests. Set `OMP_T3_KEEP_WARM=0` in the launch environment to disable the follow-up window.
 
-A stock T3 ignores the notification and closes the session on its usual schedule. Holding the session needs a T3 build that handles `_omp/idle_hold` by delaying the idle release. That T3 change is not upstream. With such a build, an idle session keeps its omp process (several hundred MB) until the compaction has run, at most four hours. `bun test/acp-idle-hold.ts <launcher> [model]` checks the notifications against a live model with a one-minute timer and costs a cent or two.
+The bridge also enables idle compaction without the idle recap. A scheduled or running compaction has its own deadline. The bridge sends the later deadline in epoch milliseconds through `_omp/idle_hold` with `{ sessionId, until }`. When compaction ends, the bridge restores any remaining follow-up window or sends `until: null`. Sessions below `compaction.idleThresholdTokens` and routes with persistent caches still get the follow-up window.
+
+Stock T3 ignores the notification. The patched T3 build adds a one-minute grace period to the deadline and checks idle sessions every two minutes. A normal 15-minute hold therefore keeps the process for about 16 minutes. T3 can release it later if other work still needs it.
+
+`bun test/acp-steer-paused-run.ts <launcher>` checks the follow-up hold with a local fixture. `bun test/acp-idle-hold.ts <launcher> [model]` disables that window and checks compaction with a live model. The live test costs a cent or two.
 
 ## After an omp release
 

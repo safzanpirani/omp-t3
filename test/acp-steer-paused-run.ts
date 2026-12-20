@@ -6,7 +6,8 @@
  * stays open the whole time, so a host cannot submit another one. Asserted, in order:
  *   1. `_session/steering` during the pause answers `injected` (not `promptRequired`);
  *   2. the steer and a follow-up sent during its response reach the model while the job still blocks;
- *   3. after the gate opens, the job result reaches the model and the original prompt ends with `end_turn`.
+ *   3. after the gate opens, the job result reaches the model and the original prompt ends with `end_turn`;
+ *   4. the completed prompt asks T3 to keep this session warm for 15 minutes.
  *
  * Uses a local OpenAI-compatible endpoint: no credentials, no paid requests. About 75 s.
  * Usage: bun test/acp-steer-paused-run.ts <omp-t3 launcher>
@@ -104,6 +105,7 @@ const child = Bun.spawn([launcher, "acp", "--model", "local-test/fixture"], {
 });
 
 let nextId = 1;
+const holds: { sessionId: unknown; remainingMs: number }[] = [];
 const pending = new Map<number, (message: Message) => void>();
 const send = (message: Message) => {
 	child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -129,7 +131,9 @@ const request = (method: string, params: Message["params"]): Promise<Message> =>
 			newline = buffer.indexOf("\n");
 			if (!line) continue;
 			const message = JSON.parse(line) as Message;
-			if (message.id !== undefined && message.method === undefined) {
+			if (message.method === "_omp/idle_hold") {
+				holds.push({ sessionId: message.params?.sessionId, remainingMs: Number(message.params?.until) - Date.now() });
+			} else if (message.id !== undefined && message.method === undefined) {
 				pending.get(message.id)?.(message);
 				pending.delete(message.id);
 			} else if (message.id !== undefined && message.method === "session/request_permission") {
@@ -174,6 +178,7 @@ try {
 	await until(() => calls.length >= 2, 100_000, "the model to answer after the command was backgrounded");
 	await Bun.sleep(2000);
 	check(reply === undefined, "the prompt stays open while its background job runs");
+	check(holds.length === 0, "the paused prompt has not started the follow-up window");
 
 	const sentAt = Date.now();
 	const steer = await timeout(
@@ -200,6 +205,10 @@ try {
 	await until(() => reply !== undefined, 30_000, "the prompt to end after the job");
 	check(calls.slice(before).some(call => call.hasResult), "the job result reaches the model after the gate opens");
 	check(reply?.result?.stopReason === "end_turn", `the original prompt ends with end_turn (${reply?.result?.stopReason ?? JSON.stringify(reply?.error)})`);
+	await until(() => holds.length > 0, 2000, "the follow-up hold");
+	const hold = holds.at(-1);
+	check(hold?.sessionId === sessionId && Math.abs(hold.remainingMs - 900_000) < 5000,
+		`T3 receives a 15-minute hold for the completed prompt (${hold?.remainingMs} ms)`);
 	code = failures.length === 0 ? 0 : 1;
 } catch (error) {
 	console.error(`run failed: ${error instanceof Error ? error.message : String(error)}`);

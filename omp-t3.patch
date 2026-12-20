@@ -1,5 +1,5 @@
 diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
-index 6f471d4..c069793 100644
+index 6f471d4..580d090 100644
 --- a/packages/coding-agent/src/modes/acp/acp-agent.ts
 +++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
 @@ -129,6 +129,7 @@ import {
@@ -33,7 +33,15 @@ index 6f471d4..c069793 100644
  	params: Record<string, unknown>;
  };
  
-@@ -1108,7 +1116,8 @@ export class AcpAgent implements Agent {
+@@ -444,6 +452,7 @@ type ManagedSessionRecord = {
+ 	lifetimeUnsubscribe: (() => void) | undefined;
+ 	commandMetadataUnsubscribe: (() => void) | undefined;
+ 	lifetimeUpdatesReady: boolean;
++	keepWarmAfterPrompt?: () => void;
+ 	pendingLifetimeNotifications: AcpLifetimeNotification[] | undefined;
+ 	closedError: RequestError | undefined;
+ 	extensionUserMessageTasks: Set<Promise<void>>;
+@@ -1108,7 +1117,8 @@ export class AcpAgent implements Agent {
  		return {
  			protocolVersion: PROTOCOL_VERSION,
  			agentInfo: {
@@ -43,7 +51,7 @@ index 6f471d4..c069793 100644
  				title: "omp",
  				version: VERSION,
  			},
-@@ -1385,7 +1394,9 @@ export class AcpAgent implements Agent {
+@@ -1385,7 +1395,9 @@ export class AcpAgent implements Agent {
  				// failure for the wire instead of letting transport.ts wrap it as a generic
  				// -32603 internal error.
  				const owningTurn = record.promptTurn;
@@ -54,7 +62,7 @@ index 6f471d4..c069793 100644
  					if (!this.#ownsSettlement(record, owningTurn)) {
  						logger.debug("ACP prompt run rejected after cancel/supersede", { error });
  						return;
-@@ -1915,10 +1926,23 @@ export class AcpAgent implements Agent {
+@@ -1915,10 +1927,23 @@ export class AcpAgent implements Agent {
  			throw RequestError.invalidParams({ method: SESSION_STEERING_METHOD }, "prompt is empty");
  		}
  		const queue = steeringQueueFromMeta(params._meta);
@@ -78,7 +86,7 @@ index 6f471d4..c069793 100644
  				// Not admitted only when no client prompt owns the turn:
  				// idle (nothing to inject into — the host resubmits
  				// through `session/prompt` as a fresh turn), an autonomous
-@@ -2085,8 +2109,10 @@ export class AcpAgent implements Agent {
+@@ -2085,8 +2110,10 @@ export class AcpAgent implements Agent {
  		const record = this.#createManagedSessionRecord(session, setToolUIContext, protocolSessionId);
  		// Registered before extensions start: a `session_start` handler can already replace the durable session.
  		session.registerSessionChangeCallback(() => this.#rememberHandleSession(record));
@@ -90,7 +98,7 @@ index 6f471d4..c069793 100644
  			isToolCallPublished(toolCallId, toolName, customWireName, emittedName) {
  				const entry = record.promptTurn?.publishedToolCalls.get(toolCallId);
  				return entry && (entry.name === toolName || entry.name === customWireName || entry.name === emittedName)
-@@ -2098,6 +2124,7 @@ export class AcpAgent implements Agent {
+@@ -2098,6 +2125,7 @@ export class AcpAgent implements Agent {
  			},
  			get deferAgentInitiatedTurns() {
  				const promptTurn = record.promptTurn;
@@ -98,29 +106,42 @@ index 6f471d4..c069793 100644
  				return !promptTurn || promptTurn.settled || promptTurn.cancelRequested;
  			},
  		});
-@@ -2110,6 +2137,21 @@ export class AcpAgent implements Agent {
+@@ -2110,6 +2138,34 @@ export class AcpAgent implements Agent {
  				this.#handleLifetimeEvent(record, event);
  			});
  			record.lifetimeUnsubscribe = unsubscribeEvents;
 +			if (process.env.OMP_TASK_BACKEND === "t3") {
-+				// T3 closes a quiet session after a couple of minutes. `_omp/idle_hold` asks it to keep
-+				// this one open until idle compaction has run while the prompt cache is still warm.
++				// T3 tracks one deadline per session. A compaction can start or finish
++				// during the follow-up window, so neither hold can replace the other.
++				let warmUntil = 0;
++				let compactionUntil = 0;
++				const publishHold = () => {
++					const until = Math.max(warmUntil, compactionUntil);
++					const notification: AcpLifetimeNotification = {
++						method: "_omp/idle_hold",
++						params: { sessionId: record.protocolSessionId, until: until > Date.now() ? until : null },
++					};
++					if (record.lifetimeUpdatesReady) this.#deliverLifetimeNotification(record, notification);
++					else (record.pendingLifetimeNotifications ??= []).push(notification);
++				};
++				if (process.env.OMP_T3_KEEP_WARM !== "0") {
++					record.keepWarmAfterPrompt = () => {
++						warmUntil = Date.now() + 15 * 60_000;
++						publishHold();
++					};
++				}
 +				session.enableIdleMaintenance({
 +					recap: false,
 +					onCompactionHold: until => {
-+						const notification: AcpLifetimeNotification = {
-+							method: "_omp/idle_hold",
-+							params: { sessionId: record.protocolSessionId, until: until ?? null },
-+						};
-+						if (record.lifetimeUpdatesReady) this.#deliverLifetimeNotification(record, notification);
-+						else (record.pendingLifetimeNotifications ??= []).push(notification);
++						compactionUntil = until ?? 0;
++						publishHold();
 +					},
 +				});
 +			}
  			await this.#configureExtensions(record);
  			await this.#configureMcpServers(record, mcpServers);
  			this.#sessions.set(record.protocolSessionId, record);
-@@ -2290,12 +2332,14 @@ export class AcpAgent implements Agent {
+@@ -2290,12 +2346,14 @@ export class AcpAgent implements Agent {
  			return;
  		}
  
@@ -137,7 +158,7 @@ index 6f471d4..c069793 100644
  			record.toolArgsById.set(event.toolCallId, event.args);
  		}
  
-@@ -2313,13 +2357,16 @@ export class AcpAgent implements Agent {
+@@ -2313,13 +2371,16 @@ export class AcpAgent implements Agent {
  			event.type === "message_update" &&
  			event.message.role === "assistant" &&
  			event.assistantMessageEvent.type === "error";
@@ -161,7 +182,7 @@ index 6f471d4..c069793 100644
  			if (!this.#canDeliver(record, promptTurn)) return;
  			if (notification.update.sessionUpdate === "tool_call") {
  				record.openToolCallIds.add(notification.update.toolCallId);
-@@ -2350,7 +2397,7 @@ export class AcpAgent implements Agent {
+@@ -2350,7 +2411,7 @@ export class AcpAgent implements Agent {
  			await delivery;
  		}
  		if (!this.#canDeliver(record, promptTurn)) return;
@@ -170,6 +191,14 @@ index 6f471d4..c069793 100644
  			record.toolArgsById.delete(event.toolCallId);
  		}
  		this.#clearLiveAssistantMessageAfterEvent(record, event);
+@@ -2545,6 +2606,7 @@ export class AcpAgent implements Agent {
+ 			promptTurn.reject(error);
+ 			return;
+ 		}
++		if (!promptTurn.cancelRequested && response?.stopReason !== "cancelled") record.keepWarmAfterPrompt?.();
+ 		promptTurn.resolve(response ?? { stopReason: "end_turn" });
+ 	}
+ 
 diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
 index c8f6796..fdec63c 100644
 --- a/packages/coding-agent/src/session/agent-session.ts
