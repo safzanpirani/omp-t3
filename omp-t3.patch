@@ -230,6 +230,59 @@ index 6f471d4..7a7d4d8 100644
  		promptTurn.resolve(response ?? { stopReason: "end_turn" });
  	}
  
+diff --git a/packages/coding-agent/src/session/acp-permission-steering.ts b/packages/coding-agent/src/session/acp-permission-steering.ts
+--- a/packages/coding-agent/src/session/acp-permission-steering.ts
++++ b/packages/coding-agent/src/session/acp-permission-steering.ts
+@@ -5,6 +5,18 @@
+ export type PermissionHost = Pick<SessionToolsHost, "agent" | "steeringArrivalSignal" | "steeringArrivalPromote">;
+ 
+ /**
++ * omp-t3: T3 answers an auto-approved permission request itself within milliseconds (49 ms at most over
++ * 9,135 calls, 2026-12-16..20), so a steer that is already queued when such a call starts must not cancel it:
++ * the call runs and the steer injects at the next boundary, as it does for bash in a terminal. Under T3 a
++ * steer supersedes a permission wait only once that wait outlives this grace, i.e. a card a person must answer.
++ */
++function t3SteerSupersedeGraceMs(): number {
++	if (process.env.OMP_TASK_BACKEND !== "t3") return 0;
++	const configured = Number(process.env.OMP_T3_PERMISSION_STEER_GRACE_MS);
++	return Number.isFinite(configured) && configured >= 0 ? configured : 2000;
++}
++
++/**
+  * Runs an ACP permission wait with the owning turn's user-steering and abort semantics. `request` gets one
+  * signal that aborts on a hard abort or on a superseding user steer; either one rejects this wait.
+  */
+@@ -29,13 +41,21 @@
+ 	const { promise: steerPromise, resolve: resolveSteer } = Promise.withResolvers<PermissionRaceResult>();
+ 	// Only queued user steers supersede, and never in wait mode. Agent asides and IRC (which also abort
+ 	// the loop signal) keep their queue position and inject at the next batch boundary.
++	const graceMs = t3SteerSupersedeGraceMs();
++	let armed = graceMs === 0;
+ 	const trySupersede = (): void => {
+-		if (steering.signal.aborted || host.agent.getInterruptMode() === "wait") return;
++		if (!armed || steering.signal.aborted || host.agent.getInterruptMode() === "wait") return;
+ 		if (loopSignal && !loopSignal.aborted) return;
+ 		if (!host.steeringArrivalPromote()) return;
+ 		steering.abort();
+ 		resolveSteer({ kind: "steered" });
+ 	};
++	const graceTimer = armed
++		? undefined
++		: setTimeout(() => {
++				armed = true;
++				trySupersede();
++			}, graceMs);
+ 	trySupersede();
+ 	loopSignal?.addEventListener("abort", trySupersede);
+ 	arrivalSignal.addEventListener("abort", trySupersede);
+@@ -55,6 +75,7 @@
+ 		if (raced.kind === "aborted" || signal?.aborted) throw new ToolAbortError("Permission request cancelled");
+ 		return raced.outcome;
+ 	} finally {
++		clearTimeout(graceTimer);
+ 		signal?.removeEventListener("abort", onAbort);
+ 		loopSignal?.removeEventListener("abort", trySupersede);
+ 		arrivalSignal.removeEventListener("abort", trySupersede);
 diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
 index 91ea466..c3f7d1b 100644
 --- a/packages/coding-agent/src/session/agent-session.ts
