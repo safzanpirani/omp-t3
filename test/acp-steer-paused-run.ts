@@ -7,7 +7,9 @@
  *   1. `_session/steering` during the pause answers `injected` (not `promptRequired`);
  *   2. the steer and a follow-up sent during its response reach the model while the job still blocks;
  *   3. after the gate opens, the job result reaches the model and the original prompt ends with `end_turn`;
- *   4. the completed prompt asks T3 to keep this session warm for 15 minutes.
+ *   4. the completed prompt, which now holds three user messages, asks T3 to keep the session warm for 30 minutes;
+ *   5. in fresh sessions, a person's first prompt gets 15 minutes, their second 30, and a finished
+ *      one-off sent by another agent (`_meta.t3.origin: "agent"`) gets no hold.
  *
  * Uses a local OpenAI-compatible endpoint: no credentials, no paid requests. About 75 s.
  * Usage: bun test/acp-steer-paused-run.ts <omp-t3 launcher>
@@ -105,7 +107,7 @@ const child = Bun.spawn([launcher, "acp", "--model", "local-test/fixture"], {
 });
 
 let nextId = 1;
-const holds: { sessionId: unknown; remainingMs: number }[] = [];
+const holds: { sessionId: unknown; until: unknown; remainingMs: number }[] = [];
 const pending = new Map<number, (message: Message) => void>();
 const send = (message: Message) => {
 	child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -132,7 +134,8 @@ const request = (method: string, params: Message["params"]): Promise<Message> =>
 			if (!line) continue;
 			const message = JSON.parse(line) as Message;
 			if (message.method === "_omp/idle_hold") {
-				holds.push({ sessionId: message.params?.sessionId, remainingMs: Number(message.params?.until) - Date.now() });
+				const deadline = message.params?.until;
+				holds.push({ sessionId: message.params?.sessionId, until: deadline, remainingMs: Number(deadline) - Date.now() });
 			} else if (message.id !== undefined && message.method === undefined) {
 				pending.get(message.id)?.(message);
 				pending.delete(message.id);
@@ -207,8 +210,32 @@ try {
 	check(reply?.result?.stopReason === "end_turn", `the original prompt ends with end_turn (${reply?.result?.stopReason ?? JSON.stringify(reply?.error)})`);
 	await until(() => holds.length > 0, 2000, "the follow-up hold");
 	const hold = holds.at(-1);
-	check(hold?.sessionId === sessionId && Math.abs(hold.remainingMs - 900_000) < 5000,
-		`T3 receives a 15-minute hold for the completed prompt (${hold?.remainingMs} ms)`);
+	check(hold?.sessionId === sessionId && Math.abs(hold.remainingMs - 1_800_000) < 5000,
+		`T3 receives a 30-minute hold once the conversation has steers (${hold?.remainingMs} ms)`);
+
+	const holdAfterPrompt = async (session: string, meta: object | undefined, what: string) => {
+		const seen = holds.length;
+		const done = await timeout(
+			request("session/prompt", { sessionId: session, prompt: [{ type: "text", text: "Say done." }], ...(meta ? { _meta: meta } : {}) }),
+			60_000,
+			what,
+		);
+		if (done.result?.stopReason !== "end_turn") throw new Error(`${what}: ${JSON.stringify(done.error ?? done.result)}`);
+		await until(() => holds.slice(seen).some(entry => entry.sessionId === session), 2000, `the hold after ${what}`);
+		return holds.slice(seen).filter(entry => entry.sessionId === session).at(-1)!;
+	};
+	const newSession = async () => {
+		const made = await timeout(request("session/new", { cwd, mcpServers: [] }), 60_000, "session/new");
+		if (!made.result?.sessionId) throw new Error(`session/new failed: ${JSON.stringify(made.error)}`);
+		return made.result.sessionId;
+	};
+	const person = await newSession();
+	const first = await holdAfterPrompt(person, { t3: { origin: "user" } }, "a person's first prompt");
+	check(Math.abs(first.remainingMs - 900_000) < 5000, `a new conversation is held 15 minutes (${first.remainingMs} ms)`);
+	const second = await holdAfterPrompt(person, { t3: { origin: "user" } }, "a person's second prompt");
+	check(Math.abs(second.remainingMs - 1_800_000) < 5000, `an established conversation is held 30 minutes (${second.remainingMs} ms)`);
+	const oneOff = await holdAfterPrompt(await newSession(), { t3: { origin: "agent" } }, "an agent's one-off prompt");
+	check(oneOff.until === null, `a finished one-off from another agent gets no hold (until ${oneOff.until})`);
 	code = failures.length === 0 ? 0 : 1;
 } catch (error) {
 	console.error(`run failed: ${error instanceof Error ? error.message : String(error)}`);

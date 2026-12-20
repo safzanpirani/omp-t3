@@ -21,7 +21,8 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 | `omp-t3-port` | Ports `omp-t3.patch` to a new omp release by 3-way merge (see After an omp release). |
 | `PATCH_BASE` | The omp version `omp-t3.patch` was made against. |
 | `t3-tool-calls.ts` | Per-call ACP tool ids and late tool updates. Copied into omp as `src/modes/acp/t3-tool-calls.ts`. |
-| `test/` | Unit tests for tool calls and image loops; two live ACP harnesses that use a few cents of Haiku per run (`acp-late-tool-updates.ts`, `acp-idle-hold.ts`); and `acp-steer-paused-run.ts`, which needs no credentials (a local model endpoint) and takes about 75 s. |
+| `t3-retention.ts` | How long T3 keeps an idle session's process for a follow-up. Copied into omp as `src/modes/acp/t3-retention.ts`. |
+| `test/` | Unit tests for tool calls, image loops and the follow-up hold; two live ACP harnesses that use a few cents of Haiku per run (`acp-late-tool-updates.ts`, `acp-idle-hold.ts`); and `acp-steer-paused-run.ts`, which needs no credentials (a local model endpoint) and takes about 75 s. |
 
 ## Install
 
@@ -93,7 +94,13 @@ With `imageCountBudget: 2000` and the default eviction step, omp drops the oldes
 
 In a terminal, omp can compact a quiet session shortly before its prompt cache expires (`compaction.idleMethodOrder` with a method that needs a warm cache, such as `remote` or `soft`). The compaction then reads the cache instead of writing it again. Over ACP, stock omp never starts that timer, and T3 closes a quiet session after about two minutes, long before a one-hour cache expires.
 
-After each completed prompt, the bridge asks T3 to keep the omp process available for follow-ups for 15 minutes. Opening a session or cancelling a prompt does not start this window. The hold uses memory and sends no model requests. Set `OMP_T3_KEEP_WARM=0` in the launch environment to disable the follow-up window.
+After each completed turn, the bridge asks T3 to keep the omp process available for a follow-up:
+
+- 30 minutes once the conversation has two or more user prompts;
+- no hold for a one-off sent by another agent (a T3 child thread or a thread started over MCP) once its background jobs and child agents are done, so T3 releases it on its usual two-minute schedule; while that work runs it keeps the 15-minute hold;
+- 15 minutes otherwise.
+
+T3 says who sent a prompt in `_meta.t3.origin` (`user`, `agent` or `automation`). A T3 build that sends no origin gets 15 or 30 minutes, never the early release. Turns omp starts itself to deliver a background result renew the hold too. Opening a session or cancelling a prompt does not start a hold. The hold uses memory and sends no model requests. Set `OMP_T3_KEEP_WARM=0` in the launch environment to disable it.
 
 The bridge also enables idle compaction without the idle recap. A scheduled or running compaction has its own deadline. The bridge sends the later deadline in epoch milliseconds through `_omp/idle_hold` with `{ sessionId, until }`. When compaction ends, the bridge restores any remaining follow-up window or sends `until: null`. Sessions below `compaction.idleThresholdTokens` and routes with persistent caches still get the follow-up window.
 
