@@ -3,11 +3,13 @@
  *
  * omp asks the ACP client to approve every bash call. T3 approves them itself within milliseconds when the
  * thread is full access, so a steer already queued when the call reaches the permission gate must not cancel
- * it ("Permission request superseded by user steering"). Two scenarios, each in its own session:
+ * it ("Permission request superseded by user steering"). Three scenarios, each in its own session:
  *   1. auto-approved: the client answers at once. The bash call still runs, the steer reaches the model on the
  *      next request, and the prompt ends with end_turn;
  *   2. a card a person must answer: the client holds the answer for 6 s. The queued steer still supersedes
- *      that wait after the grace (2 s), so the command does not run.
+ *      that wait after the grace (2 s), so the command does not run;
+ *   3. a file command (`/wrap-up`): `available_commands_update` marks it steerable, unlike the built-in
+ *      `/compact`, and the running turn gets its expanded text.
  *
  * Uses a local OpenAI-compatible endpoint: no credentials, no paid requests. About 30 s.
  * Usage: bun test/acp-steer-permission.ts <omp-t3 launcher>
@@ -41,7 +43,12 @@ type Scenario = { name: string; marker: string; steer: string; holdPermissionMs:
 const scenarios: Scenario[] = [
 	{ name: "auto", marker: join(cwd, "auto-ran"), steer: `STEER-AUTO-${crypto.randomUUID()}`, holdPermissionMs: 0 },
 	{ name: "card", marker: join(cwd, "card-ran"), steer: `STEER-CARD-${crypto.randomUUID()}`, holdPermissionMs: 6000 },
+	{ name: "command", marker: join(cwd, "command-ran"), steer: "/wrap-up now", holdPermissionMs: 0 },
 ];
+const expanded = `EXPANDED-${crypto.randomUUID()}`;
+mkdirSync(join(agentDir, "commands"), { recursive: true });
+writeFileSync(join(agentDir, "commands", "wrap-up.md"), `---\ndescription: Wrap up\n---\n\n${expanded} $ARGUMENTS\n`);
+let advertised: { name: string; _meta?: { steerable?: boolean } }[] = [];
 
 // The model's first reply in a scenario waits until the harness has queued its steer.
 const steerQueued = new Map(scenarios.map(s => [s.name, Promise.withResolvers<void>()]));
@@ -148,6 +155,9 @@ const request = (method: string, params: Message["params"]): Promise<Message> =>
 				const answer = () => send({ id, result: { outcome: { outcome: "selected", optionId: allow?.optionId } } } as Message);
 				if (scenario?.holdPermissionMs) setTimeout(answer, scenario.holdPermissionMs);
 				else answer();
+			} else if (message.method === "session/update") {
+				const update = message.params?.update as { sessionUpdate?: string; availableCommands?: typeof advertised };
+				if (update?.sessionUpdate === "available_commands_update") advertised = update.availableCommands ?? [];
 			} else if (message.id !== undefined && message.method !== undefined) {
 				send({ id: message.id, error: { code: -32601, message: "not supported by harness" } });
 			}
@@ -207,6 +217,17 @@ try {
 	check(cardLater.some(call => call.messages.includes("superseded by user steering")), "card: the tool result says it was superseded");
 	check(cardLater.some(call => call.messages.includes(card.steer)), "card: the steer reaches the model");
 	check(cardReply.result?.stopReason === "end_turn", `card: the prompt ends with end_turn (${cardReply.result?.stopReason ?? JSON.stringify(cardReply.error)})`);
+
+	const command = scenarios[2]!;
+	const commandReply = await run(command);
+	const commandLater = calls.filter(call => call.scenario === command.name).slice(1);
+	check(advertised.find(c => c.name === "wrap-up")?._meta?.steerable === true, "command: the file command is advertised as steerable");
+	const compact = advertised.find(c => c.name === "compact");
+	check(compact !== undefined && compact._meta?.steerable === undefined, "command: the built-in /compact is not");
+	check(existsSync(command.marker), "command: the running bash call still runs");
+	check(commandLater.some(call => call.messages.includes(`${expanded} now`)), "command: the running turn gets the expanded command with its argument");
+	check(!commandLater.some(call => call.messages.includes("/wrap-up")), "command: the model never sees the literal command");
+	check(commandReply.result?.stopReason === "end_turn", `command: the prompt ends with end_turn (${commandReply.result?.stopReason ?? JSON.stringify(commandReply.error)})`);
 	code = failures.length === 0 ? 0 : 1;
 } catch (error) {
 	console.error(`run failed: ${error instanceof Error ? error.message : String(error)}`);
