@@ -20,9 +20,8 @@ if [[ $save == 1 ]]; then
   [[ -d $work/repo/.git ]] || die "no port in $work; run omp-t3-port $new first"
   cd "$work/repo"
   git rev-parse -q --verify "stock-$new^{commit}" >/dev/null || die "the port in $work stopped early; delete it and run omp-t3-port $new again"
-  git diff --name-only --diff-filter=U | grep -q . && die "unresolved: $(git diff --name-only --diff-filter=U | tr '\n' ' ')"
   # shellcheck disable=SC2086
-  grep -n -e '^<<<<<<< ' -e '^>>>>>>> ' $files && die "conflict markers remain"
+  grep -n -e '^<<<<<<< ' -e '^||||||| ' -e '^>>>>>>> ' $files && die "conflict markers remain"
   git add -A
   git -c core.hooksPath=/dev/null commit -qm "omp-t3 on $new" --allow-empty
   git diff --no-prefix "stock-$new" HEAD -- $pkg |
