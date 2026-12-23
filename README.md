@@ -7,9 +7,9 @@ A small layer on top of [omp](https://github.com/can1357/oh-my-pi) for people wh
 3. When a model gets stuck repeating the same inspections, the bridge requests a text answer without tools. The model can give its verdict. New prompts restore tool access.
 4. Idle compaction runs over ACP. omp asks T3 to keep a quiet session open until its idle timer has compacted it while the prompt cache is still warm.
 5. A message you send while the agent waits on background work it started reaches the model at once. omp keeps a prompt open until its background jobs end, so stock omp answers such a steer with `promptRequired`, and T3 can only queue the message until the job finishes (you see it queued until you press Stop).
+6. What omp tells the agent on its own (a reminder of an extension, a finished background job) carries a title: every displayed custom message goes out as `user_message_chunk` with `_meta.omp.note`, which is `details.title` or the custom type in words. T3 builds with `displayedNoteTitle` show it as a quiet row; others drop it as before.
 
 omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEND=t3` environment variable is set, and only the launcher this repo installs sets it.
-6. What omp tells the agent on its own (a reminder of an extension, a finished background job) carries a title: every displayed custom message goes out as `user_message_chunk` with `_meta.omp.note`, which is `details.title` or the custom type in words. T3 builds with `displayedNoteTitle` show it as a quiet row; others drop it as before.
 
 ## Files
 
