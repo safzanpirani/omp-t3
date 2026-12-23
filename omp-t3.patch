@@ -259,6 +259,45 @@ index 2fdfced..9da05ff 100644
  	}
  
  	#toSessionInfo(session: StoredSessionInfo): SessionInfo {
+diff --git a/packages/coding-agent/src/modes/acp/acp-event-mapper.ts b/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
+--- a/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
++++ b/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
+@@ -199,7 +199,10 @@
+ 			// Displayed custom notes (advisor, extension `display: true`) render as user-side
+ 			// chunks, matching `session/load` replay; hidden ones stay model-only.
+ 			if ((message.role === "custom" || message.role === "hookMessage") && message.display) {
+-				return buildUserMessageChunks(sessionId, displayedNoteContent(message), options.resolveImageData);
++				const chunks = buildUserMessageChunks(sessionId, displayedNoteContent(message), options.resolveImageData);
++				// omp-t3: a client can show a marked note as a quiet row instead of a user's message.
++				const _meta = { omp: { note: displayedNoteTitle(message) } };
++				return chunks.map(chunk => ({ ...chunk, update: { ...chunk.update, _meta } }));
+ 			}
+ 			return mapAssistantMessageEnd(event, sessionId, options);
+ 		}
+@@ -396,6 +399,23 @@
+ /** The tags around a note written for the model. */
+ const HARNESS_WRAPPER = /^\s*<(system-notice|system-reminder)>\s*([\s\S]*?)\s*<\/\1>\s*$/;
+ 
++const NOTE_TITLES: Record<string, string> = {
++	[ASYNC_RESULT_MESSAGE_TYPE]: "Background job",
++	"async-notify": "Background job",
++	"launch-completion": "Service",
++	"docs-memory-nudge": "Memory reminder",
++};
++
++/** `details.title`, or the custom type in words: "quota-wrapup" is "Quota wrapup". */
++export function displayedNoteTitle(message: { customType?: unknown; details?: unknown }): string {
++	const { customType, details } = message;
++	const title = details && typeof details === "object" && "title" in details ? details.title : undefined;
++	if (typeof title === "string" && title.trim()) return title.trim();
++	if (typeof customType !== "string" || !customType) return "Note";
++	const words = customType.replace(/[-_:]+/g, " ").trim();
++	return NOTE_TITLES[customType] ?? `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
++}
++
+ /**
+  * What a client shows of a displayed custom message. Its content addresses the model; a finished
+  * background job becomes one line per job, since its output is on the call's own card or in the
 diff --git a/packages/coding-agent/src/session/acp-permission-steering.ts b/packages/coding-agent/src/session/acp-permission-steering.ts
 index da0ca58..e38e8fe 100644
 --- a/packages/coding-agent/src/session/acp-permission-steering.ts
