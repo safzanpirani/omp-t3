@@ -1,5 +1,5 @@
 diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
-index 2fdfced..9da05ff 100644
+index 400df63..3a1de5c 100644
 --- a/packages/coding-agent/src/modes/acp/acp-agent.ts
 +++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
 @@ -72,6 +72,7 @@ import {
@@ -260,9 +260,10 @@ index 2fdfced..9da05ff 100644
  
  	#toSessionInfo(session: StoredSessionInfo): SessionInfo {
 diff --git a/packages/coding-agent/src/modes/acp/acp-event-mapper.ts b/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
+index bf1a586..6d75fe8 100644
 --- a/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
 +++ b/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
-@@ -199,7 +199,10 @@
+@@ -199,7 +199,10 @@ export function mapAgentSessionEventToAcpSessionUpdates(
  			// Displayed custom notes (advisor, extension `display: true`) render as user-side
  			// chunks, matching `session/load` replay; hidden ones stay model-only.
  			if ((message.role === "custom" || message.role === "hookMessage") && message.display) {
@@ -274,7 +275,7 @@ diff --git a/packages/coding-agent/src/modes/acp/acp-event-mapper.ts b/packages/
  			}
  			return mapAssistantMessageEnd(event, sessionId, options);
  		}
-@@ -396,6 +399,23 @@
+@@ -396,6 +399,23 @@ function mapAssistantMessageEnd(
  /** The tags around a note written for the model. */
  const HARNESS_WRAPPER = /^\s*<(system-notice|system-reminder)>\s*([\s\S]*?)\s*<\/\1>\s*$/;
  
@@ -353,10 +354,10 @@ index da0ca58..e38e8fe 100644
  		loopSignal?.removeEventListener("abort", trySupersede);
  		arrivalSignal.removeEventListener("abort", trySupersede);
 diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
-index 5c1d5c3..7579dcd 100644
+index d67586e..dccc9ed 100644
 --- a/packages/coding-agent/src/session/agent-session.ts
 +++ b/packages/coding-agent/src/session/agent-session.ts
-@@ -698,6 +698,7 @@ import {
+@@ -708,6 +708,7 @@ import {
  } from "./session-tools";
  import { resolveWebsocketPreference } from "./settings-stream-fn";
  import { ToolChoiceQueue } from "./tool-choice-queue";
@@ -364,7 +365,7 @@ index 5c1d5c3..7579dcd 100644
  import { planTurnPersistence, sameMessageContent, sessionMessagePersistenceKey } from "./turn-persistence";
  import { type TextOutputSink, TurnRecovery, type TurnRecoveryHost } from "./turn-recovery";
  import { type IdleDelivery, YieldQueue, yieldQueueStaleMessage } from "./yield-queue";
-@@ -1586,6 +1587,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -1595,6 +1596,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  	#promptDropped: ((prompt: DroppedPrompt) => void) | undefined;
  	#titleGenerationAbortController = new AbortController();
  	#toolChoiceQueue = new ToolChoiceQueue();
@@ -372,7 +373,7 @@ index 5c1d5c3..7579dcd 100644
  
  	readonly #bash: BashRunner;
  
-@@ -4342,6 +4344,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -4370,6 +4372,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  	nextToolChoiceDirective(): ToolChoiceDirective | undefined {
  		const hard = this.#nextHardToolChoice();
  		if (hard !== undefined) return hard;
@@ -381,7 +382,7 @@ index 5c1d5c3..7579dcd 100644
  		const head = this.#toolChoiceQueue.peekPendingHead();
  		if (head !== undefined) {
  			const toolCommands = this.#tools.activeToolCommands;
-@@ -6117,6 +6121,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -6145,6 +6149,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		// A fresh run supersedes the previously settled (and pruned) refusal
  		// turn: state-based lookups take over again.
  		if (event.type === "agent_start") {
@@ -389,7 +390,7 @@ index 5c1d5c3..7579dcd 100644
  			this.#activeAgentPromptGeneration = eventPromptGeneration;
  			// A run resumed from an unpaired assistant tail (retry of a failed tool
  			// batch) executes that turn's calls without a new message_end.
-@@ -6135,6 +6140,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -6163,6 +6168,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		// This must happen before event fan-out awaits: streamed tool-call deltas
  		// can otherwise queue validation that a delayed turn-start reset erases.
  		if (event.type === "turn_start") this.#streamingEditGuard.reset();
@@ -398,7 +399,7 @@ index 5c1d5c3..7579dcd 100644
  		// Step the mid-run todo counter synchronously, BEFORE any await in this
  		// handler. The agent loop's next-turn `getAsideMessages` poll can run
  		// before queued microtasks drain, so `#takeMidRunTodoNudge` MUST see the
-@@ -13021,6 +13028,32 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -13139,6 +13146,32 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		});
  	}
  
@@ -431,7 +432,7 @@ index 5c1d5c3..7579dcd 100644
  	/**
  	 * Hold steer, follow-up and IRC wake turns across a teardown. Mode exits
  	 * resume queued input with the restored tools; a rewind discards it.
-@@ -13112,6 +13145,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -13230,6 +13263,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  				images,
  				audios: options?.audios,
  			}));
@@ -441,10 +442,10 @@ index 5c1d5c3..7579dcd 100644
  		const notice =
  			!options?.preparedInput && attribution === "user"
 diff --git a/packages/coding-agent/src/session/idle-maintenance.ts b/packages/coding-agent/src/session/idle-maintenance.ts
-index 71ee83f..ecc5ee2 100644
+index 2cef4b4..5772edb 100644
 --- a/packages/coding-agent/src/session/idle-maintenance.ts
 +++ b/packages/coding-agent/src/session/idle-maintenance.ts
-@@ -34,6 +34,14 @@ export interface IdleMaintenanceOptions {
+@@ -35,6 +35,14 @@ export interface IdleMaintenanceOptions {
  	scheduledTurn?: () => boolean;
  	/** Receives each nonblank recap reply, after it has been journaled to the history database. */
  	onRecap?: (recap: string) => void;
@@ -459,7 +460,7 @@ index 71ee83f..ecc5ee2 100644
  }
  
  /** The session surface idle maintenance reads and drives. */
-@@ -60,6 +68,8 @@ export type IdleMaintenanceSession = SessionSettleState &
+@@ -61,6 +69,8 @@ export type IdleMaintenanceSession = SessionSettleState &
  
  const RECAP_MIN_SECONDS = 1;
  const RECAP_MAX_SECONDS = 3600;
@@ -468,7 +469,7 @@ index 71ee83f..ecc5ee2 100644
  
  /** Only the idle-compaction inputs: unrelated `compaction.*` changes must not restart a deadline. */
  const cfgIdleCompaction = combine({
-@@ -86,6 +96,11 @@ export class IdleMaintenance {
+@@ -87,6 +97,11 @@ export class IdleMaintenance {
  	#recapRun: AbortController | undefined;
  	#recapTimer: NodeJS.Timeout | undefined;
  	#compactionTimer: NodeJS.Timeout | undefined;
@@ -480,7 +481,7 @@ index 71ee83f..ecc5ee2 100644
  	#disposed = false;
  
  	constructor(session: IdleMaintenanceSession, options: IdleMaintenanceOptions) {
-@@ -147,6 +162,18 @@ export class IdleMaintenance {
+@@ -148,6 +163,18 @@ export class IdleMaintenance {
  		clearTimeout(this.#compactionTimer);
  		this.#recapTimer = undefined;
  		this.#compactionTimer = undefined;
@@ -499,7 +500,7 @@ index 71ee83f..ecc5ee2 100644
  	}
  
  	#cancelRecap(): void {
-@@ -166,7 +193,12 @@ export class IdleMaintenance {
+@@ -167,7 +194,12 @@ export class IdleMaintenance {
  	}
  
  	#recapWanted(): boolean {
@@ -513,7 +514,7 @@ index 71ee83f..ecc5ee2 100644
  	}
  
  	#contextTokens(): number {
-@@ -203,7 +235,7 @@ export class IdleMaintenance {
+@@ -204,7 +236,7 @@ export class IdleMaintenance {
  
  	/** Start the recap delay, if this quiet stretch still owes a recap. */
  	#armRecap(): void {
@@ -521,8 +522,8 @@ index 71ee83f..ecc5ee2 100644
 +		if (!this.#pending?.recap || this.#recapRun || this.#options.recap === false) return;
  		const recap = cfgRecap.get(this.#session.settings);
  		if (!recap.enabled) return;
- 		const seconds = Math.max(RECAP_MIN_SECONDS, Math.min(RECAP_MAX_SECONDS, recap.idleSeconds));
-@@ -229,10 +261,18 @@ export class IdleMaintenance {
+ 		if (!this.#session.model || !canCacheTurnEndSideTurn(this.#session.model)) return;
+@@ -231,10 +263,18 @@ export class IdleMaintenance {
  		if (!decision.shouldRun || decision.mode !== "idle-timer") return;
  		this.#compactionTimer = setTimeout(() => this.#onCompactionDue(), decision.delayMs);
  		this.#compactionTimer.unref?.();
@@ -541,7 +542,7 @@ index 71ee83f..ecc5ee2 100644
  		const pending = this.#pending;
  		if (!pending?.compaction) return;
  		// Blocked work stays owed: the owner's refresh re-arms it. Busy means the stretch is not over after all.
-@@ -252,9 +292,14 @@ export class IdleMaintenance {
+@@ -254,9 +294,14 @@ export class IdleMaintenance {
  		});
  		if (!decision.shouldRun) return;
  		this.#complete(pending, "compaction");
