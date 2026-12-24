@@ -20,6 +20,7 @@ import type { EffectiveSubagentPolicy } from "./structured-subagent";
 
 const DELEGATE_TOOL = "mcp__t3_code_delegate_task";
 const CANCEL_TOOL = "mcp__t3_code_task_cancel";
+const CALL_TOOL = "mcp__t3_code_tool_call";
 const TERMINAL: Record<string, true> = { completed: true, failed: true, cancelled: true, interrupted: true };
 
 /** One normalized spawn, as `spawnParamsFor` builds it in task/index.ts. */
@@ -43,6 +44,24 @@ interface DelegateResult {
 	next?: string;
 	error?: string;
 	message?: string;
+}
+
+interface ThreadList {
+	currentThreadId: string;
+	threads: {
+		threadId: string;
+		title: string;
+		link?: string;
+		parentThreadId: string | null;
+		relationshipToParent: string | null;
+		/** ISO time in UTC, so text order is time order. */
+		createdAt: string;
+	}[];
+}
+
+interface ThreadSend {
+	delivery: "started" | "queued" | "steered" | "restarted";
+	taskId?: string;
 }
 
 /** Whether `task` calls in this session go to T3. Also turns off native speculative launches. */
@@ -82,6 +101,56 @@ function describe(label: string, outcome: DelegateResult): string {
 	if (outcome.link) lines.push(`T3 thread: ${outcome.link}`);
 	if (outcome.taskId) lines.push(`taskId: ${outcome.taskId}`);
 	return lines.join("\n");
+}
+
+/** Call a T3 MCP tool: directly when T3 declares it, else through `tool_call`, which reaches the deferred ones. */
+async function callT3<T>(
+	session: ToolSession,
+	name: string,
+	args: Record<string, unknown>,
+	signal?: AbortSignal,
+): Promise<Partial<T> & { error?: string; message?: string }> {
+	const direct = session.getToolForEvalBridge?.(`mcp__t3_code_${name}`);
+	const tool = direct ?? session.getToolForEvalBridge?.(CALL_TOOL);
+	if (!tool) throw new Error(`T3's ${name} tool is not available in this session.`);
+	const params = direct ? args : { name, arguments: args };
+	return parseResult(await tool.execute(`t3-${crypto.randomUUID()}`, params as never, signal)) as Partial<T>;
+}
+
+/**
+ * Send a message to the T3 child thread this session's `task` call started under `name`, for
+ * `write agent://<name>`: it steers a running child and gives a finished one a new task. T3 itself
+ * lists the children, so this also works after omp restarted. The newest child wins when a name was
+ * reused. Returns undefined when the backend is off or no child has that name.
+ */
+export async function messageT3Child(
+	session: ToolSession,
+	name: string,
+	message: string,
+	signal?: AbortSignal,
+): Promise<string | undefined> {
+	if (!t3BackendActive(session)) return undefined;
+	const listed = await callT3<ThreadList>(
+		session,
+		"t3_thread_list",
+		{ titleContains: name, includeSubagents: true, limit: 100 },
+		signal,
+	);
+	if (!listed.threads) throw new Error(`Could not look up "${name}" among the T3 child threads: ${listed.error ?? listed.message}`);
+	const child = listed.threads
+		.filter(
+			thread =>
+				thread.relationshipToParent === "subagent" &&
+				thread.parentThreadId === listed.currentThreadId &&
+				thread.title.toLowerCase() === name.toLowerCase(),
+		)
+		.reduce<ThreadList["threads"][number] | undefined>((a, b) => (a && a.createdAt > b.createdAt ? a : b), undefined);
+	if (!child) return undefined;
+	const sent = await callT3<ThreadSend>(session, "t3_thread_send", { threadId: child.threadId, message, mode: "auto" }, signal);
+	if (!sent.delivery) throw new Error(`T3 did not deliver the message to ${child.title}: ${sent.error ?? sent.message}`);
+	return `Delivered to T3 child thread ${child.link ?? child.title} (${sent.delivery}).${
+		sent.taskId ? ` New taskId: ${sent.taskId}; its completion wakes this thread.` : ""
+	}`;
 }
 
 /**
@@ -209,7 +278,7 @@ export async function runTaskViaT3(
 			: `Started as T3 child threads. These are not omp jobs, so \`wait\` does not see them. ${
 					running[0]!.outcome.next ??
 					"Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left."
-				}`;
+				} To steer one, or give a finished one more work, write agent://<its name>.`;
 	return {
 		content: [{ type: "text", text: `${header}\n\n${outcomes.map(({ label, outcome }) => describe(label, outcome)).join("\n\n")}` }],
 		details: undefined,

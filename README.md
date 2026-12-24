@@ -24,7 +24,7 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 | `PATCH_BASE` | The omp version `omp-t3.patch` was made against. |
 | `t3-tool-calls.ts` | Per-call ACP tool ids and late tool updates. Copied into omp as `src/modes/acp/t3-tool-calls.ts`. |
 | `t3-retention.ts` | How long T3 keeps an idle session's process for a follow-up. Copied into omp as `src/modes/acp/t3-retention.ts`. |
-| `test/` | Unit tests for tool calls, image loops and the follow-up hold; two live ACP harnesses that use a few cents of Haiku per run (`acp-late-tool-updates.ts`, `acp-idle-hold.ts`); and `acp-steer-paused-run.ts`, which needs no credentials (a local model endpoint) and takes about 75 s. |
+| `test/` | Unit tests for tool calls, image loops and the follow-up hold; two live ACP harnesses that use a few cents of Haiku per run (`acp-late-tool-updates.ts`, `acp-idle-hold.ts`); and harnesses that need no credentials (a local model endpoint): `acp-steer-paused-run.ts`, about 75 s, and `acp-child-message.ts`, a few seconds. |
 
 ## Install
 
@@ -53,6 +53,8 @@ When omp calls `task` inside a T3 thread, `t3-backend.ts` calls T3's `delegate_t
 - stops the children when you stop the parent.
 
 The result text tells the model that the children are not omp jobs, so it should not call omp's `wait` tool for them.
+
+The parent writes to a child the way it writes to a native subagent: `write agent://<name>`. `messageT3Child` looks the name up among this thread's children in T3 (the newest one when a name was reused) and sends the text with `t3_thread_send`: a running child is steered, a finished one gets a new task. The lookup asks T3 each time, so it also works after omp restarted. `bun test/acp-child-message.ts <launcher>` checks it against a local stand-in for T3.
 
 How a spawn maps to `delegate_task`:
 

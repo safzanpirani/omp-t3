@@ -1,3 +1,32 @@
+diff --git a/packages/coding-agent/src/internal-urls/agent-protocol.ts b/packages/coding-agent/src/internal-urls/agent-protocol.ts
+index 041878a..ff3863d 100644
+--- a/packages/coding-agent/src/internal-urls/agent-protocol.ts
++++ b/packages/coding-agent/src/internal-urls/agent-protocol.ts
+@@ -40,6 +40,7 @@ import {
+ 	cfgTaskPeerMessaging,
+ } from "../task/settings";
+ import { spawnDenial } from "../task/spawn-policy";
++import { messageT3Child } from "../task/t3-backend";
+ import { CLI_THINKING_LEVELS } from "../thinking/cli-levels";
+ import { parseCliThinkingLevel } from "../thinking/levels";
+ import type { ToolSession } from "../tools";
+@@ -473,6 +474,16 @@ export class AgentProtocolHandler implements ProtocolHandler {
+ 			{ registry, senderId, sessionFileHint: session.getSessionFile?.() },
+ 			{ to, message: content, progress, remote },
+ 		);
++		// Under T3 the `task` tool starts children as T3 threads, which this process's registry never sees.
++		if (result.isError && !remote && !progress && !registry.get(to)) {
++			const relayed = await messageT3Child(session, to, content, context?.signal);
++			if (relayed) {
++				return {
++					content: [{ type: "text", text: relayed }],
++					details: { message: { op: "send", from: senderId, to } },
++				};
++			}
++		}
+ 		const toLabel = remote ? agentMesh()?.label(pid.address) : undefined;
+ 		const message = result.details;
+ 		return {
 diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
 index 400df63..3a1de5c 100644
 --- a/packages/coding-agent/src/modes/acp/acp-agent.ts
