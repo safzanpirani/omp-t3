@@ -28,12 +28,13 @@ interface RpcMessage {
 export async function runTools(
 	launcher: string,
 	cwd: string,
-	calls: readonly ToolCall[],
+	plan: readonly ToolCall[] | ((sessionId: string) => readonly ToolCall[]),
 	mcpServers: readonly object[] = [],
 ): Promise<string[]> {
 	const home = mkdtempSync(join(tmpdir(), "omp-t3-tools-"));
 	const agentDir = join(home, ".omp/agent");
 	mkdirSync(agentDir, { recursive: true });
+	let calls: readonly ToolCall[] = [];
 	let results: string[] = [];
 	const endpoint = Bun.serve({
 		hostname: "127.0.0.1",
@@ -133,6 +134,7 @@ export async function runTools(
 		const created = await request("session/new", { cwd, mcpServers });
 		const sessionId = created.result?.sessionId;
 		if (!sessionId) throw new Error(`session/new failed: ${JSON.stringify(created.error)}`);
+		calls = typeof plan === "function" ? plan(sessionId) : plan;
 		const reply = await request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go." }] });
 		if (reply.result?.stopReason !== "end_turn") throw new Error(`the prompt failed: ${JSON.stringify(reply.error ?? reply.result)}`);
 		return results;

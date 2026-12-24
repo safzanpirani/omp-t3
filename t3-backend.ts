@@ -48,6 +48,7 @@ interface DelegateResult {
 
 interface ThreadList {
 	currentThreadId: string;
+	nextCursor?: number | null;
 	threads: {
 		threadId: string;
 		title: string;
@@ -130,25 +131,42 @@ export async function messageT3Child(
 	signal?: AbortSignal,
 ): Promise<string | undefined> {
 	if (!t3BackendActive(session)) return undefined;
-	const listed = await callT3<ThreadList>(
-		session,
-		"t3_thread_list",
-		{ titleContains: name, includeSubagents: true, limit: 100 },
-		signal,
-	);
-	if (!listed.threads) throw new Error(`Could not look up "${name}" among the T3 child threads: ${listed.error ?? listed.message}`);
-	const child = listed.threads
-		.filter(
-			thread =>
-				thread.relationshipToParent === "subagent" &&
-				thread.parentThreadId === listed.currentThreadId &&
-				thread.title.toLowerCase() === name.toLowerCase(),
-		)
-		.reduce<ThreadList["threads"][number] | undefined>((a, b) => (a && a.createdAt > b.createdAt ? a : b), undefined);
+	const matches: ThreadList["threads"] = [];
+	const lower = name.toLowerCase();
+	let cursor: number | null | undefined;
+	do {
+		const listed = await callT3<ThreadList>(
+			session,
+			"t3_thread_list",
+			{ titleContains: name, includeSubagents: true, limit: 100, cursor },
+			signal,
+		);
+		if (!listed.threads || !listed.currentThreadId) {
+			throw new Error(`Could not look up "${name}" among the T3 child threads: ${listed.error ?? listed.message}`);
+		}
+		for (const thread of listed.threads) {
+			if (thread.relationshipToParent === "subagent" && thread.parentThreadId === listed.currentThreadId && thread.title.toLowerCase() === lower) {
+				matches.push(thread);
+			}
+		}
+		cursor = listed.nextCursor;
+	} while (cursor != null);
+	// Match native recipient spelling first. Activity order does not tell us which child was created last.
+	const exact = matches.filter(thread => thread.title === name);
+	const candidates = exact.length ? exact : matches;
+	const child = candidates.reduce<ThreadList["threads"][number] | undefined>((a, b) => (a && a.createdAt > b.createdAt ? a : b), undefined);
 	if (!child) return undefined;
-	const sent = await callT3<ThreadSend>(session, "t3_thread_send", { threadId: child.threadId, message, mode: "auto" }, signal);
-	if (!sent.delivery) throw new Error(`T3 did not deliver the message to ${child.title}: ${sent.error ?? sent.message}`);
-	return `Delivered to T3 child thread ${child.link ?? child.title} (${sent.delivery}).${
+	if (candidates.some(t => t.title !== child.title || (t.createdAt === child.createdAt && t.threadId !== child.threadId))) {
+		throw new Error(`Multiple T3 children match "${name}". Use t3_thread_send with the thread id.`);
+	}
+	// The MCP bridge can replay a call after reconnecting. T3 deduplicates by clientRequestId.
+	const sent = await callT3<ThreadSend>(session, "t3_thread_send", {
+		threadId: child.threadId, message, mode: "auto", clientRequestId: crypto.randomUUID(),
+	}, signal);
+	if (sent.error || !sent.delivery) {
+		throw new Error(`T3 did not confirm delivery to ${child.title}: ${sent.error ?? sent.message ?? "unexpected response"}`);
+	}
+	return `${sent.delivery === "queued" ? "Queued for" : "Delivered to"} T3 child thread ${child.link ?? child.title} (${sent.delivery}).${
 		sent.taskId ? ` New taskId: ${sent.taskId}; its completion wakes this thread.` : ""
 	}`;
 }

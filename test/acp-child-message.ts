@@ -32,21 +32,29 @@ const thread = (threadId: string, title: string, parentThreadId: string, minute 
 const threads = [
 	thread("foreign", "PortFix", "someone-else", 3),
 	thread("longer", "PortFixReview", "me"),
+	thread("case", "portfix", "me", 4),
 	thread("thread:command%3Aold", "PortFix", "me", 1),
-	thread("thread:command%3Anew", "PortFix", "me", 2),
-	thread("refused", "Stuck", "me"),
+	{ ...thread("thread:command%3Anew", "PortFix", "me", 2), status: "completed" },
+	{ ...thread("refused", "Stuck", "me"), status: "cancelled" },
+	thread("same-time-1", "Twin", "me"),
+	thread("same-time-2", "Twin", "me"),
+	thread("broadcast", "all", "me"),
+	thread("waiting", "Waiting", "me"),
 ];
-const sends: { threadId: string; message: string; mode: string }[] = [];
+const sends: { threadId: string; message: string; mode: string; clientRequestId: string }[] = [];
 
 function callTool(name: string, args: Record<string, never>): { text: string; isError?: boolean } {
 	if (name === "t3_thread_list") {
 		const wanted = String(args.titleContains).toLowerCase();
 		const found = args.includeSubagents ? threads.filter(({ title }) => title.toLowerCase().includes(wanted)) : [];
-		return { text: JSON.stringify({ currentThreadId: "me", threads: found }) };
+		const start = Number(args.cursor ?? 0);
+		const nextCursor = start + 4 < found.length ? start + 4 : null;
+		return { text: JSON.stringify({ currentThreadId: "me", threads: found.slice(start, start + 4), nextCursor }) };
 	}
 	if (name === "t3_thread_send") {
-		if (args.threadId === "refused") return { text: '{"code":"thread_not_sendable","message":"Thread is read-only."}', isError: true };
 		sends.push(args as never);
+		if (args.threadId === "refused") return { text: '{"code":"thread_not_sendable","message":"Thread is read-only."}', isError: true };
+		if (args.threadId === "waiting") return { text: JSON.stringify({ threadId: args.threadId, delivery: "queued" }) };
 		return { text: JSON.stringify({ threadId: args.threadId, delivery: "started", taskId: "task-2" }) };
 	}
 	return { text: `unexpected tool ${name}`, isError: true };
@@ -90,20 +98,29 @@ const t3 = Bun.serve({
 });
 
 const write = (name: string, content: string) => ({ name: "write", arguments: { path: `agent://${name}`, content } });
-const [sent = "", refused = "", unknown = ""] = await runTools(
+const [sent = "", refused = "", unknown = "", twin = "", local = "", broadcast = "", queued = ""] = await runTools(
 	launcher,
 	mkdtempSync(join(tmpdir(), "omp-t3-child-message-")),
-	[write("PortFix", "Port the rest."), write("Stuck", "Hello?"), write("Nobody", "Hello?")],
+	sessionId => {
+		const local = `acp:${sessionId}`;
+		threads.push(thread("local", local, "me"));
+		return [write("PortFix", "Port the rest."), ...["Stuck", "Nobody", "Twin", encodeURIComponent(local), "all", "Waiting"].map(name => write(name, "Hello?"))];
+	},
 	[{ type: "http", name: "t3-code", url: `http://127.0.0.1:${t3.port}/mcp`, headers: [] }],
 );
 t3.stop(true);
 
 finish([
 	[
-		sends.length === 1 && sends[0]?.threadId === "thread:command%3Anew" && sends[0].message === "Port the rest." && sends[0].mode === "auto",
+		sends.map(s => s.threadId).join(",") === "thread:command%3Anew,refused,waiting" &&
+			sends[0]?.message === "Port the rest." && sends[0].mode === "auto" && sends.every(s => Boolean(s.clientRequestId)),
 		`only this thread's newest PortFix gets the message (${JSON.stringify(sends)})`,
 	],
 	[/Delivered/.test(sent) && sent.includes("task-2"), `the answer confirms the delivery and names the new task (${sent})`],
 	[/Thread is read-only/.test(refused) && !/Unknown agent/.test(refused), `a refused send reports T3's reason (${refused})`],
 	[/Unknown agent "Nobody"/.test(unknown), `an unknown name keeps omp's answer (${unknown})`],
+	[/Multiple T3 children/.test(twin), `an ambiguous creation time never picks an arbitrary child (${twin})`],
+	[/yourself/.test(local), `a local recipient keeps precedence over the same T3 name (${local})`],
+	[/broadcast/i.test(broadcast), `agent://all uses the local broadcast (${broadcast})`],
+	[/Queued for/.test(queued) && !/Delivered/.test(queued), `a queued message is not reported as delivered (${queued})`],
 ]);

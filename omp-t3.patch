@@ -1,5 +1,5 @@
 diff --git a/packages/coding-agent/src/commit/selective/prelude.py b/packages/coding-agent/src/commit/selective/prelude.py
-index abfc9e5..3bdd4b0 100644
+index abfc9e5..3ad2990 100644
 --- a/packages/coding-agent/src/commit/selective/prelude.py
 +++ b/packages/coding-agent/src/commit/selective/prelude.py
 @@ -1,4 +1,6 @@
@@ -15,12 +15,12 @@ index abfc9e5..3bdd4b0 100644
          async def draft(self, agents=None, *, repo=None, silent=False):
 -            text, details = await _call("draft", {"agents": agents, "repo": repo})
 +            # Every cell starts in the session cwd: another directory is one this cell chose.
-+            text, details = await _call("draft", {"agents": agents, "repo": repo or os.getcwd()})
++            text, details = await _call("draft", {"agents": agents, "repo": os.getcwd() if repo is None else repo})
              if not silent and text:
                  print(text)
              return _quiet(_Draft(details, text))
 diff --git a/packages/coding-agent/src/internal-urls/agent-protocol.ts b/packages/coding-agent/src/internal-urls/agent-protocol.ts
-index 041878a..ff3863d 100644
+index 041878a..c8a7bbb 100644
 --- a/packages/coding-agent/src/internal-urls/agent-protocol.ts
 +++ b/packages/coding-agent/src/internal-urls/agent-protocol.ts
 @@ -40,6 +40,7 @@ import {
@@ -36,7 +36,7 @@ index 041878a..ff3863d 100644
  			{ to, message: content, progress, remote },
  		);
 +		// Under T3 the `task` tool starts children as T3 threads, which this process's registry never sees.
-+		if (result.isError && !remote && !progress && !registry.get(to)) {
++		if (result.isError && !pid && !progress && to !== "all" && !recipient && !registry.get(to)) {
 +			const relayed = await messageT3Child(session, to, content, context?.signal);
 +			if (relayed) {
 +				return {
