@@ -8,6 +8,7 @@ A small layer on top of [omp](https://github.com/can1357/oh-my-pi) for people wh
 4. Idle compaction runs over ACP. omp asks T3 to keep a quiet session open until its idle timer has compacted it while the prompt cache is still warm.
 5. A message you send while the agent waits on background work it started reaches the model at once. omp keeps a prompt open until its background jobs end, so stock omp answers such a steer with `promptRequired`, and T3 can only queue the message until the job finishes (you see it queued until you press Stop).
 6. What omp tells the agent on its own (a reminder of an extension, a finished background job) carries a title: every displayed custom message goes out as `user_message_chunk` with `_meta.omp.note`, which is `details.title` or the custom type in words. T3 builds with `displayedNoteTitle` show it as a quiet row; others drop it as before.
+7. `commit.draft()` in a Python eval cell follows `os.chdir`: a cell that moved to another repository drafts that one instead of the session's.
 
 omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEND=t3` environment variable is set, and only the launcher this repo installs sets it.
 
@@ -24,7 +25,7 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 | `PATCH_BASE` | The omp version `omp-t3.patch` was made against. |
 | `t3-tool-calls.ts` | Per-call ACP tool ids and late tool updates. Copied into omp as `src/modes/acp/t3-tool-calls.ts`. |
 | `t3-retention.ts` | How long T3 keeps an idle session's process for a follow-up. Copied into omp as `src/modes/acp/t3-retention.ts`. |
-| `test/` | Unit tests for tool calls, image loops and the follow-up hold; two live ACP harnesses that use a few cents of Haiku per run (`acp-late-tool-updates.ts`, `acp-idle-hold.ts`); and harnesses that need no credentials (a local model endpoint): `acp-steer-paused-run.ts`, about 75 s, and `acp-child-message.ts`, a few seconds. |
+| `test/` | Unit tests for tool calls, image loops and the follow-up hold; two live ACP harnesses that use a few cents of Haiku per run (`acp-late-tool-updates.ts`, `acp-idle-hold.ts`); and harnesses that need no credentials (a local model endpoint): `acp-steer-paused-run.ts`, about 75 s, and `acp-child-message.ts` and `acp-commit-cwd.ts`, a few seconds each. |
 
 ## Install
 

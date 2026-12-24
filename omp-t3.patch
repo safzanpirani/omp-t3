@@ -1,3 +1,24 @@
+diff --git a/packages/coding-agent/src/commit/selective/prelude.py b/packages/coding-agent/src/commit/selective/prelude.py
+index abfc9e5..3bdd4b0 100644
+--- a/packages/coding-agent/src/commit/selective/prelude.py
++++ b/packages/coding-agent/src/commit/selective/prelude.py
+@@ -1,4 +1,6 @@
+ def _make_commit():
++    import os
++
+     async def _call(action, params):
+         response = await _omp_prelude(
+             "commit",
+@@ -117,7 +119,8 @@ def _make_commit():
+             return "commit"
+ 
+         async def draft(self, agents=None, *, repo=None, silent=False):
+-            text, details = await _call("draft", {"agents": agents, "repo": repo})
++            # Every cell starts in the session cwd: another directory is one this cell chose.
++            text, details = await _call("draft", {"agents": agents, "repo": repo or os.getcwd()})
+             if not silent and text:
+                 print(text)
+             return _quiet(_Draft(details, text))
 diff --git a/packages/coding-agent/src/internal-urls/agent-protocol.ts b/packages/coding-agent/src/internal-urls/agent-protocol.ts
 index 041878a..ff3863d 100644
 --- a/packages/coding-agent/src/internal-urls/agent-protocol.ts
@@ -328,6 +349,19 @@ index bf1a586..6d75fe8 100644
  /**
   * What a client shows of a displayed custom message. Its content addresses the model; a finished
   * background job becomes one line per job, since its output is on the call's own card or in the
+diff --git a/packages/coding-agent/src/prompts/tools/commit.md b/packages/coding-agent/src/prompts/tools/commit.md
+index b3dac98..7942b37 100644
+--- a/packages/coding-agent/src/prompts/tools/commit.md
++++ b/packages/coding-agent/src/prompts/tools/commit.md
+@@ -6,7 +6,7 @@ The `commit` object exists in JavaScript and Python Eval; it is not a standalone
+ - `commit.draft()` attributes every changed line (HEAD → worktree) to the agent that wrote it and preselects the in-scope lines. Recorded: whatever your tools, shell commands and eval cells write, including Python, Node or Bun programs they start (text files ≤4 MiB that git does not ignore).
+ - Unrecorded: other programs (native formatters, codegen, `git`, `cargo`, `bun install`, other-language scripts) and the user's own edits; NEVER preselected. `take` what programs you ran wrote: whole files under Unrecorded, lines in a file you edited as `left out: unrecorded`, your lines rewritten by a formatter under Review.
+ - `agents`: omitted → you plus your subagents; `"self"` → your own edits only; `"ParserFix"` or `["ParserFix", "DocsWriter"]` → those subagents and theirs; `"*"` → every agent of the session.
+-- `repo`: omitted → the repository of the session cwd; a cwd-relative path into another checkout → that repository, e.g. `commit.draft(repo="../other")`.
++- `repo`: omitted → the repository of the session cwd, or in Python of the directory the cell moved to with `os.chdir`; a path relative to the session cwd into another checkout → that repository, e.g. `commit.draft(repo="../other")`.
+ - Summary: Selected (`✓` whole file, `◐` part), Review (`?`), out-of-scope agents, Left out (`·`, deselected in-scope edits), Unrecorded (`·`).
+ - `show(path=None)` lists hunks. Each run of change lines is headed by its unit id (`3b` = hunk 3, unit b; a unit is one actor's lines in a hunk), a mark (`✓` selected, `?` review, `·` left out), and its owner. No path → every partial or review file.
+ - `take(path=None, *units, grep=None)` / `drop(…)`: `path` is exact, a glob (`packages/tui/**`), or a unique suffix (`CHANGELOG.md`). No units → the whole file; an exact path or suffix refuses when that adds `pre-existing` or out-of-scope agents' lines: take the named units or use `grep`. `grep` → every unit with a matching line, across all files unless `path` is given. `take("**")` selects everything, the user's own work included.
 diff --git a/packages/coding-agent/src/session/acp-permission-steering.ts b/packages/coding-agent/src/session/acp-permission-steering.ts
 index da0ca58..e38e8fe 100644
 --- a/packages/coding-agent/src/session/acp-permission-steering.ts
