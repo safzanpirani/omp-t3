@@ -118,6 +118,15 @@ In omp 19.7.0, the official Codex route allows 2,000 images by default. The Code
 
 With `imageCountBudget: 2000` and the default eviction step, omp drops the oldest 500 images when the count reaches 2,001. That changes earlier input and can break cache reuse. For a visual review, send one comparison sheet and ask for a verdict even if a panel is missing.
 
+## File tracking in Deno and compiled Bun programs
+
+On macOS omp gives every program a bash call starts a preload that reports the files Node and Bun scripts write. Stock omp 19.8.14 hands it over in a way that stops two kinds of program from starting:
+
+- Deno reads `NODE_OPTIONS` too, and the preload read an environment variable there, which needs `--allow-env`. yt-dlp's challenge solver failed on it. The preload now does nothing in Deno, and its path has no symlink in it, which Deno needs `--allow-read` for.
+- An executable made with `bun compile` (Bun 1.5) rejects `--preload` in `BUN_OPTIONS`. Bun now gets the preload in `BUN_INSPECT_PRELOAD`, which `bun` loads the same way and compiled executables ignore. `bun upgrade` works again as well.
+
+Executables from `bun build --compile` ignore that variable too, so omp no longer sees what they write, as with any other native program. `bun test test/touch-preload.test.ts` checks all of it against an installed build, or against the package in `OMP_PKG`.
+
 ## Idle sessions and compaction
 
 In a terminal, omp can compact a quiet session shortly before its prompt cache expires (`compaction.idleMethodOrder` with a method that needs a warm cache, such as `remote` or `soft`). The compaction then reads the cache instead of writing it again. Over ACP, stock omp never starts that timer, and T3 closes a quiet session after about two minutes, long before a one-hour cache expires.

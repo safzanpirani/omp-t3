@@ -180,6 +180,141 @@ index abfc9e5..42e12d1 100644
              if not silent and text:
                  print(text)
              return _quiet(_Draft(details, text))
+diff --git a/packages/coding-agent/src/eval/js/shared/file-tracking.ts b/packages/coding-agent/src/eval/js/shared/file-tracking.ts
+index 01e9e09..089573a 100644
+--- a/packages/coding-agent/src/eval/js/shared/file-tracking.ts
++++ b/packages/coding-agent/src/eval/js/shared/file-tracking.ts
+@@ -40,7 +40,14 @@ let tracker: Tracker | undefined;
+ let activeRun: () => RunTouchLog | undefined = () => undefined;
+ /** Last hook variables computed, keyed by the hook and the base variables they extend. */
+ let hookCache:
+-	| { hook: string; pythonPath?: string; nodeOptions?: string; bunOptions?: string; vars: Record<string, string> }
++	| {
++			hook: string;
++			pythonPath?: string;
++			nodeOptions?: string;
++			bunOptions?: string;
++			bunPreload?: string;
++			vars: Record<string, string>;
++	  }
+ 	| undefined;
+ 
+ /**
+@@ -86,18 +93,20 @@ function hookVars(hook: string, base: Env): Record<string, string> {
+ 	const pythonPath = base.PYTHONPATH;
+ 	const nodeOptions = base.NODE_OPTIONS;
+ 	const bunOptions = base.BUN_OPTIONS;
++	const bunPreload = base.BUN_INSPECT_PRELOAD;
+ 	const cached = hookCache;
+ 	if (
+ 		cached &&
+ 		cached.hook === hook &&
+ 		cached.pythonPath === pythonPath &&
+ 		cached.nodeOptions === nodeOptions &&
+-		cached.bunOptions === bunOptions
++		cached.bunOptions === bunOptions &&
++		cached.bunPreload === bunPreload
+ 	) {
+ 		return cached.vars;
+ 	}
+ 	const vars = touchHookEnv(hook, base);
+-	hookCache = { hook, pythonPath, nodeOptions, bunOptions, vars };
++	hookCache = { hook, pythonPath, nodeOptions, bunOptions, bunPreload, vars };
+ 	return vars;
+ }
+ 
+diff --git a/packages/coding-agent/src/eval/touch-hook/_omp_preload.cjs b/packages/coding-agent/src/eval/touch-hook/_omp_preload.cjs
+index 192f0e2..1719c99 100644
+--- a/packages/coding-agent/src/eval/touch-hook/_omp_preload.cjs
++++ b/packages/coding-agent/src/eval/touch-hook/_omp_preload.cjs
+@@ -1,10 +1,10 @@
+ "use strict";
+ // The omp host preloads this into every Node or Bun process it launches (`NODE_OPTIONS=--require`,
+-// `BUN_OPTIONS=--preload`): report what the process is about to change to the daemon endpoint
++// `BUN_INSPECT_PRELOAD`): report what the process is about to change to the daemon endpoint
+ // `PI_TOUCH_SOCK` names, using the current `PI_TOUCH_ID`. A process starting without the endpoint
+ // skips loading the tracker. Tracking must never stop the program from running.
+-if (process.env.PI_TOUCH_SOCK) {
+-	try {
+-		require("./_omp_touch.cjs").install();
+-	} catch {}
+-}
++try {
++	// Deno honours NODE_OPTIONS too, but reading an environment variable there needs a permission:
++	// without it the read throws, or asks at a terminal. The tracker is for Node and Bun.
++	if (!process.versions.deno && process.env.PI_TOUCH_SOCK) require("./_omp_touch.cjs").install();
++} catch {}
+diff --git a/packages/coding-agent/src/eval/touch-hook/_omp_touch.cjs b/packages/coding-agent/src/eval/touch-hook/_omp_touch.cjs
+index c7ec7ea..389a150 100644
+--- a/packages/coding-agent/src/eval/touch-hook/_omp_touch.cjs
++++ b/packages/coding-agent/src/eval/touch-hook/_omp_touch.cjs
+@@ -14,7 +14,7 @@
+  * may flush mid-run, so every eligible write is reported, not only a path's first.
+  *
+  * Two loaders: `_omp_preload.cjs` (every Node or Bun process the host launches, through
+- * `NODE_OPTIONS`/`BUN_OPTIONS`; the route comes from `PI_TOUCH_SOCK` and `PI_TOUCH_ID`) and the JS
++ * `NODE_OPTIONS`/`BUN_INSPECT_PRELOAD`; the route comes from `PI_TOUCH_SOCK` and `PI_TOUCH_ID`) and the JS
+  * eval worker (the route comes from the running cell). Plain CommonJS for both.
+  *
+  * Node updates `node:fs`'s ESM exports to the wrappers. Bun's builtin ESM namespace is a snapshot
+diff --git a/packages/coding-agent/src/eval/touch-hook/env.ts b/packages/coding-agent/src/eval/touch-hook/env.ts
+index f264602..18989b4 100644
+--- a/packages/coding-agent/src/eval/touch-hook/env.ts
++++ b/packages/coding-agent/src/eval/touch-hook/env.ts
+@@ -4,7 +4,7 @@
+  *
+  * The hook directory (`stage.ts`) holds a `sitecustomize` for Python (`_omp_pyhook.py`) and a preload
+  * for Node and Bun (`_omp_preload.cjs` → `_omp_touch.cjs`); {@link touchHookEnv} puts them on
+- * `PYTHONPATH`, `NODE_OPTIONS` and `BUN_OPTIONS`. Each client reads {@link TOUCH_SOCK_ENV},
++ * `PYTHONPATH`, `NODE_OPTIONS` and `BUN_INSPECT_PRELOAD`. Each client reads {@link TOUCH_SOCK_ENV},
+  * {@link TOUCH_ID_ENV} and {@link TOUCH_SYNC_ENV} at every change. The embedded shell applies the
+  * same contract to the programs it launches
+  * (`crates/shell/src/host/touch.rs`).
+@@ -58,8 +58,13 @@ function nodePreloads(options: string, file: string): string {
+ 
+ /**
+  * The variables giving the programs a process launches the hook in `hook`: `env`'s `PYTHONPATH`,
+- * `NODE_OPTIONS` and `BUN_OPTIONS` with it added, where it is not already. `BUN_OPTIONS` cannot quote,
+- * so a hook path with whitespace leaves Bun without it.
++ * `NODE_OPTIONS` and `BUN_INSPECT_PRELOAD` with it added, where it is not already.
++ *
++ * Bun gets the preload through `BUN_INSPECT_PRELOAD`, not `BUN_OPTIONS=--preload`: an executable
++ * compiled ahead of time (`bun compile`, Bun 1.5) refuses to start with that flag, and `bun upgrade`
++ * takes it for a package name. Bun loads the variable's one path after the program's own preloads,
++ * and compiled executables ignore it. Someone else's value stays, and ours goes on `BUN_OPTIONS`,
++ * which cannot quote, so there a hook path with whitespace leaves Bun without it.
+  */
+ export function touchHookEnv(hook: string, env: Readonly<Record<string, string | undefined>>): Record<string, string> {
+ 	const vars: Record<string, string> = {};
+@@ -69,11 +74,14 @@ export function touchHookEnv(hook: string, env: Readonly<Record<string, string |
+ 	const preload = path.join(hook, TOUCH_PRELOAD);
+ 	const node = nodePreloads(env.NODE_OPTIONS ?? "", preload);
+ 	if (node !== env.NODE_OPTIONS) vars.NODE_OPTIONS = node;
+-	// Bun accepts an unquoted --preload=path. Keep all other flags, including user preloads.
++	const inspect = env.BUN_INSPECT_PRELOAD;
++	const free = !inspect || ownedPreload(inspect, preload);
++	if (free && inspect !== preload) vars.BUN_INSPECT_PRELOAD = preload;
++	// Keep all other flags, including user preloads; drop ours, which older hosts put here.
+ 	const flags = (env.BUN_OPTIONS?.match(/\S+/g) ?? []).filter(
+ 		word => !word.startsWith("--preload=") || !ownedPreload(word.slice("--preload=".length), preload),
+ 	);
+-	if (!/\s/.test(preload)) flags.push(`--preload=${preload}`);
++	if (!free && !/\s/.test(preload)) flags.push(`--preload=${preload}`);
+ 	const bun = flags.join(" ");
+ 	if (bun !== (env.BUN_OPTIONS ?? "")) vars.BUN_OPTIONS = bun;
+ 	return vars;
+diff --git a/packages/coding-agent/src/eval/touch-hook/stage.ts b/packages/coding-agent/src/eval/touch-hook/stage.ts
+index 62f47bd..779b437 100644
+--- a/packages/coding-agent/src/eval/touch-hook/stage.ts
++++ b/packages/coding-agent/src/eval/touch-hook/stage.ts
+@@ -59,5 +59,6 @@ export async function touchHookDir(): Promise<string> {
+ 			if (!fs.existsSync(target)) throw error;
+ 		}
+ 	}
+-	return dir;
++	// Deno without `--allow-read` (and `node --permission`) loads no preload behind a symlink.
++	return fs.promises.realpath(dir);
+ }
 diff --git a/packages/coding-agent/src/internal-urls/agent-protocol.ts b/packages/coding-agent/src/internal-urls/agent-protocol.ts
 index 041878a..c8a7bbb 100644
 --- a/packages/coding-agent/src/internal-urls/agent-protocol.ts
