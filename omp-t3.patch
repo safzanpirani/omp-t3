@@ -1,19 +1,138 @@
+diff --git a/packages/coding-agent/src/commit/selective/draft.ts b/packages/coding-agent/src/commit/selective/draft.ts
+index ee9ab7e..6636c75 100644
+--- a/packages/coding-agent/src/commit/selective/draft.ts
++++ b/packages/coding-agent/src/commit/selective/draft.ts
+@@ -18,6 +18,7 @@ import * as path from "node:path";
+ import type { VcsGitRepo } from "@oh-my-pi/pi-natives";
+ import * as vcs from "@oh-my-pi/pi-natives/vcs";
+ import { BINARY_SNIFF_BYTES, isEnoent, isProbablyBinaryHeader } from "@oh-my-pi/pi-utils";
++import { MAIN_AGENT_ID } from "../../registry/agent-hub-types";
+ import { parseGitBool } from "../../utils/git-config";
+ import { parseDirtyPathsWithStatus } from "../../autoresearch/git";
+ import {
+@@ -242,6 +243,23 @@ function subtree(roots: Iterable<string>, children: Map<string, string[]>): Set<
+ 	return result;
+ }
+ 
++const isRootAgent = (id: string) => id === MAIN_AGENT_ID || id.startsWith("acp:");
++
++/**
++ * `records` with every earlier id of the session's root agent replaced by `caller`. A journal has one
++ * root, but ACP gives it a new `acp:` id each time the client loads the session. A subagent's draft
++ * does not cover the root, so its records stay as they are.
++ */
++function underCurrentRoot(records: ChangeRecord[], caller: string): ChangeRecord[] {
++	if (!isRootAgent(caller)) return records;
++	const current = (id: string) => (isRootAgent(id) ? caller : id);
++	return records.map(record => ({
++		...record,
++		agent: current(record.agent),
++		parent: record.parent === undefined ? undefined : current(record.parent),
++	}));
++}
++
+ /**
+  * Agent ids a scope spec covers.
+  * @throws on an agent id that neither the journal nor the caller knows.
+@@ -304,7 +322,7 @@ export async function createDraft(source: DraftSource): Promise<Draft> {
+ 	const [headSha, branch] = await Promise.all([repo.headSha(source.signal), repo.currentBranch(source.signal)]);
+ 	const head = headSha ?? null;
+ 
+-	const records = source.journal ? await source.journal.read() : [];
++	const records = source.journal ? underCurrentRoot(await source.journal.read(), source.caller) : [];
+ 	const parents = new Map<string, string | undefined>();
+ 	for (const record of records) {
+ 		if (!parents.has(record.agent) || record.parent !== undefined) parents.set(record.agent, record.parent);
 diff --git a/packages/coding-agent/src/commit/selective/prelude.py b/packages/coding-agent/src/commit/selective/prelude.py
-index abfc9e5..3ad2990 100644
+index abfc9e5..42e12d1 100644
 --- a/packages/coding-agent/src/commit/selective/prelude.py
 +++ b/packages/coding-agent/src/commit/selective/prelude.py
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,35 @@
  def _make_commit():
++    import functools
 +    import os
++
++    # Calls that change a draft or commit it, made but not started: their `await` is missing.
++    unstarted = {}
++
++    def _must_await(method):
++        """`method`, remembered by its call until that runs, for `_refuse_unstarted`."""
++
++        @functools.wraps(method)
++        def call(self, *args, **kwargs):
++            key = object()
++
++            async def run():
++                unstarted.pop(key, None)
++                return await method(self, *args, **kwargs)
++
++            run.__name__, run.__qualname__ = method.__name__, method.__qualname__
++            shown = [repr(arg) for arg in args] + [f"{name}={value!r}" for name, value in kwargs.items()]
++            unstarted[key] = f"{method.__name__}({', '.join(shown)})"
++            return run()
++
++        return call
++
++    def _refuse_unstarted():
++        """Raise when an earlier call lacks its `await`: what follows would miss its effect."""
++        if unstarted:
++            calls = ", ".join(unstarted.values())
++            unstarted.clear()
++            raise RuntimeError(f"Not awaited, so it did nothing: {calls}. Run it again with `await`, then continue.")
 +
      async def _call(action, params):
          response = await _omp_prelude(
              "commit",
-@@ -117,7 +119,8 @@ def _make_commit():
+@@ -54,6 +85,7 @@ def _make_commit():
+             text, _ = await self._run("show", {"path": path}, silent)
+             return _quiet(text)
+ 
++        @_must_await
+         async def take(self, path=None, *units, grep=None, silent=False):
+             _, details = await self._run(
+                 "take", {"path": path, "units": _units(units), "grep": grep}, silent
+@@ -61,6 +93,7 @@ def _make_commit():
+             self._summary = details["summary"]
+             return _quiet(self)
+ 
++        @_must_await
+         async def drop(self, path=None, *units, grep=None, silent=False):
+             _, details = await self._run(
+                 "drop", {"path": path, "units": _units(units), "grep": grep}, silent
+@@ -68,16 +101,19 @@ def _make_commit():
+             self._summary = details["summary"]
+             return _quiet(self)
+ 
++        @_must_await
+         async def only(self, *globs, silent=False):
+             _, details = await self._run("only", {"globs": _flat(globs)}, silent)
+             self._summary = details["summary"]
+             return _quiet(self)
+ 
+         async def diff(self, *, silent=False):
++            _refuse_unstarted()
+             text, details = await self._run("diff", {}, silent)
+             # What printed may show long edited lines as word rows; the patch is returned as it is.
+             return _quiet(details["patch"] if details else text)
+ 
++        @_must_await
+         async def commit(
+             self,
+             subject,
+@@ -89,6 +125,7 @@ def _make_commit():
+             allow_empty=False,
+             silent=False,
+         ):
++            _refuse_unstarted()
+             if isinstance(fixes, (int, str)):
+                 fixes = [fixes]
+             _, details = await self._run(
+@@ -117,7 +154,9 @@ def _make_commit():
              return "commit"
  
          async def draft(self, agents=None, *, repo=None, silent=False):
 -            text, details = await _call("draft", {"agents": agents, "repo": repo})
++            _refuse_unstarted()
 +            # Every cell starts in the session cwd: another directory is one this cell chose.
 +            text, details = await _call("draft", {"agents": agents, "repo": os.getcwd() if repo is None else repo})
              if not silent and text:
