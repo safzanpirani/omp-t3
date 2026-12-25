@@ -19,6 +19,7 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 | `t3-backend.ts` | The subagent backend. Copied into omp as `src/task/t3-backend.ts`. |
 | `omp-t3.patch` | Hooks in the task runner, ACP bridge and agent session. |
 | `t3-image-loop.ts` | Detects repeated image reads and inspection cycles by content. Copied into `src/session/`. |
+| `t3-pipe-loss.ts` | Marks bash results the native shell may have cut short. Copied into omp as `src/tools/t3-pipe-loss.ts`. |
 | `omp-t3-update` | Installs omp from npm at a given version, applies the patch, copies the backend, compiles the result, checks that it starts, and writes the launcher. |
 | `omp-t3-compile.ts` | Compiles an npm install of omp into one bytecode executable, like omp's release builds. |
 | `omp-t3-port` | Ports `omp-t3.patch` to a new omp release by 3-way merge (see After an omp release). |
@@ -117,6 +118,15 @@ The bridge also catches an identical sequence of one to eight turns repeated fou
 In omp 19.7.0, the official Codex route allows 2,000 images by default. The Codex rule for a custom base URL uses 200. A custom provider that matches no rule can fall back to just five. For a gateway you control, set `imageCountBudget` on each vision model in `~/.omp/agent/models.yml` and start a fresh session. Choose a count the upstream service supports. The override does not import the official endpoint's byte limits. A large request can still exceed the gateway's body limit.
 
 With `imageCountBudget: 2000` and the default eviction step, omp drops the oldest 500 images when the count reaches 2,001. That changes earlier input and can break cache reuse. For a visual review, send one comparison sheet and ask for a verdict even if a panel is missing.
+
+## Piped data next to process substitutions
+
+omp runs bash commands in its own shell, inside the prebuilt addon `pi_natives.<platform>.node`. In 19.8.14 that shell can lose piped data without an error:
+
+- `git show A:f | diff - <(git show A:f)` reports a difference. The program in `<(…)` inherits the pipe on its stdin, the shell copies up to 128 KB of the pipe ahead for it, and the builtin `diff` misses those bytes (can1357/oh-my-pi#23555). `cat list | while read -r f; do prog "$f" & done` skips lines the same way: one run kept 1,138 of 20,000. The release after 19.8.14 fixes this on Linux only. `</dev/null` on the program avoids it.
+- `cat f | tee >(wc -c >n) | …` leaves `n` empty: a builtin in `>(…)` is ended together with the pipeline stage that started it.
+
+The patch cannot reach the addon, so `t3-pipe-loss.ts` finds these shapes in the command text and marks the result as unreliable. `bun test/acp-pipe-shapes.ts <launcher>` prints which shapes a build gets right and fails when a wrong result comes back unmarked. Once every shape is right on all your platforms, remove the file and its hook in `src/tools/bash.ts`.
 
 ## File tracking in Deno and compiled Bun programs
 

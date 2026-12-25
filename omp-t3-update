@@ -45,7 +45,7 @@ bun_bin="${OMP_T3_BUN:-$(command -v bun || true)}"
 [ -n "$bun_bin" ] || bun_bin="$HOME/.bun/bin/bun"
 [ -x "$bun_bin" ] || die "bun not found"
 command -v patch >/dev/null || die "patch not found"
-for file in omp-t3.patch t3-backend.ts t3-tool-calls.ts t3-image-loop.ts t3-retention.ts t3-fork-point.ts t3-predictions.ts omp-t3-compile.ts; do
+for file in omp-t3.patch t3-backend.ts t3-tool-calls.ts t3-image-loop.ts t3-retention.ts t3-fork-point.ts t3-predictions.ts t3-pipe-loss.ts omp-t3-compile.ts; do
   [ -r "$here/$file" ] || die "$file missing next to this script"
 done
 if [ -n "${OMP_T3_ROOT:-}" ]; then root_set=1; else root_set=0; fi
@@ -104,6 +104,7 @@ cp "$here/t3-image-loop.ts" "$pkg/src/session/t3-image-loop.ts"
 cp "$here/t3-retention.ts" "$pkg/src/modes/acp/t3-retention.ts"
 cp "$here/t3-fork-point.ts" "$pkg/src/modes/acp/t3-fork-point.ts"
 cp "$here/t3-predictions.ts" "$pkg/src/modes/acp/t3-predictions.ts"
+cp "$here/t3-pipe-loss.ts" "$pkg/src/tools/t3-pipe-loss.ts"
 
 # Smoke: the patched source starts, reports the version, and carries both changes.
 got="$("$bun_bin" "$pkg/src/cli.ts" --version 2>/dev/null | sed -n 's#^omp/##p' | head -1)"

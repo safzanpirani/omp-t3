@@ -1086,3 +1086,24 @@ index 3b51677..bf4de60 100644
  		const itemBlocking = policies.map(policy => policy.effectiveAgent.blocking === true);
  
  		// Execution mode is per item: an item whose agent type declares
+diff --git a/packages/coding-agent/src/tools/bash.ts b/packages/coding-agent/src/tools/bash.ts
+index 9a91b50..8f1a10f 100644
+--- a/packages/coding-agent/src/tools/bash.ts
++++ b/packages/coding-agent/src/tools/bash.ts
+@@ -107,6 +107,7 @@ import {
+ 	tokenizeShellSegments,
+ 	withoutLeadingEnvironmentAssignments,
+ } from "./shell-tokenize";
++import { mayLosePipedData, PIPE_LOSS_NOTICE } from "./t3-pipe-loss";
+ import { ToolAbortError } from "./tool-errors";
+ import { ToolError } from "./tool-errors";
+ import { toolResult } from "./tool-result";
+@@ -2108,6 +2109,8 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
+ 			}
+ 		}
+ 
++		if (mayLosePipedData(command)) pendingNotices.push(PIPE_LOSS_NOTICE);
++
+ 		// Best-effort cache invalidation: drop github-cache rows for any issue/PR
+ 		// number touched by a mutating `gh` subcommand inside this bash call so
+ 		// subsequent issue:// / pr:// reads pick up the post-mutation state
