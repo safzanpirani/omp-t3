@@ -46,9 +46,21 @@ const [, draft = "", refused = "", count = "", committed = ""] = await runTools(
 );
 
 const landed = git("log", "-1", "--format=%s", "--name-only").replace(/\s+/g, " ");
+const [, , forkPatch = ""] = await runTools(
+	launcher,
+	repo,
+	[
+		{ name: "write", arguments: { path: join(repo, "source.txt"), content: "source only\n" } },
+		{ name: "write", arguments: { path: join(repo, "fork.txt"), content: "fork only\n" } },
+		cell("d = await commit.draft(silent=True)", "print(await d.diff(silent=True))"),
+	],
+	[],
+	{ forkAfter: 1 },
+);
 finish([
 	[/✓ own\.txt/.test(draft) && !draft.includes("Other agents"), `a reloaded session selects its earlier write (${JSON.stringify(draft)})`],
 	[/Not awaited, so it did nothing: take\('taken\.txt'\)/.test(refused), `a missing await fails the commit (${refused.split("\n").findLast(line => line.includes("Error")) ?? refused})`],
 	[count.trim().startsWith("1"), `the refused commit made none (${count.trim().split("\n")[0]} commit)`],
 	[landed === "Add both own.txt taken.txt", `the awaited calls commit both files (${landed}; ${committed.split("\n")[0]})`],
+	[forkPatch.includes("fork.txt") && !forkPatch.includes("source.txt"), `a fork selects only its own edits (${forkPatch})`],
 ]);

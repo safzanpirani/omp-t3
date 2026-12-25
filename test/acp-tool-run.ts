@@ -30,8 +30,8 @@ export async function runTools(
 	cwd: string,
 	plan: readonly ToolCall[] | ((sessionId: string) => readonly ToolCall[]),
 	mcpServers: readonly object[] = [],
-	/** End the agent process after this many calls and load the session in a new one for the rest. */
-	reloadAfter?: number,
+	/** End the process after this many calls and resume or fork in a new process for the rest. */
+	restart?: number | { forkAfter: number },
 ): Promise<string[]> {
 	const home = mkdtempSync(join(tmpdir(), "omp-t3-tools-"));
 	const agentDir = join(home, ".omp/agent");
@@ -135,8 +135,9 @@ export async function runTools(
 		})();
 		try {
 			await request("initialize", { protocolVersion: 1, clientCapabilities: {} });
-			const opened = await request(sessionId ? "session/load" : "session/new", { cwd, mcpServers, sessionId });
-			const id = sessionId ?? opened.result?.sessionId;
+			const method = !sessionId ? "session/new" : typeof restart === "object" ? "session/fork" : "session/load";
+			const opened = await request(method, { cwd, mcpServers, sessionId });
+			const id = method === "session/load" ? sessionId : opened.result?.sessionId;
 			if (!id || opened.error) throw new Error(`opening the session failed: ${JSON.stringify(opened.error)}`);
 			calls = (typeof plan === "function" ? plan(id) : plan).slice(0, upTo);
 			const reply = await request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: "Go." }] });
@@ -148,8 +149,8 @@ export async function runTools(
 		}
 	};
 	try {
-		const sessionId = await turn(reloadAfter);
-		if (reloadAfter !== undefined) await turn(undefined, sessionId);
+		const sessionId = await turn(typeof restart === "object" ? restart.forkAfter : restart);
+		if (restart !== undefined) await turn(undefined, sessionId);
 		return results;
 	} finally {
 		endpoint.stop(true);

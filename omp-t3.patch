@@ -17,16 +17,16 @@ index ee9ab7e..6636c75 100644
 +const isRootAgent = (id: string) => id === MAIN_AGENT_ID || id.startsWith("acp:");
 +
 +/**
-+ * `records` with every earlier id of the session's root agent replaced by `caller`. A journal has one
-+ * root, but ACP gives it a new `acp:` id each time the client loads the session. A subagent's draft
-+ * does not cover the root, so its records stay as they are.
++ * `records` with every earlier id of the session's root agent replaced by `caller`. The journal
++ * excludes records copied from other sessions. ACP gives the root a new `acp:` id on each load.
++ * A subagent's draft does not cover the root, so its records stay as they are.
 + */
 +function underCurrentRoot(records: ChangeRecord[], caller: string): ChangeRecord[] {
 +	if (!isRootAgent(caller)) return records;
 +	const current = (id: string) => (isRootAgent(id) ? caller : id);
 +	return records.map(record => ({
 +		...record,
-+		agent: current(record.agent),
++		agent: record.parent === undefined ? current(record.agent) : record.agent,
 +		parent: record.parent === undefined ? undefined : current(record.parent),
 +	}));
 +}
@@ -43,6 +43,48 @@ index ee9ab7e..6636c75 100644
  	const parents = new Map<string, string | undefined>();
  	for (const record of records) {
  		if (!parents.has(record.agent) || record.parent !== undefined) parents.set(record.agent, record.parent);
+diff --git a/packages/coding-agent/src/commit/selective/journal.ts b/packages/coding-agent/src/commit/selective/journal.ts
+--- a/packages/coding-agent/src/commit/selective/journal.ts
++++ b/packages/coding-agent/src/commit/selective/journal.ts
+@@ -21,5 +21,6 @@ import * as path from "node:path";
+ import type { ShellFileChange } from "@oh-my-pi/pi-natives";
+ import { isEnoent, logger, parseJsonlLenient } from "@oh-my-pi/pi-utils";
+ import { CHANGE_BLOBS_DIR, CHANGE_JOURNAL_FILE } from "../../session/artifacts-dir-entries";
++import { readSessionHeaderPrefix } from "../../session/session-header-id";
+ import { changedRegionsWithin, fromLines, toLines } from "./attribution";
+ 
+@@ -59,5 +60,7 @@
+ export interface ChangeRecord extends JournalAgent {
+ 	type: "change";
++	/** Original session artifact directory name. Forks copy changes.jsonl alongside other artifacts. */
++	origin?: string;
+ 	/** Epoch ms when the write landed. */
+ 	at: number;
+ 	/** Tool that wrote (`edit`, `write`, `ast_edit`, `lsp`, `task`, `bash`, `eval`). */
+@@ -213,6 +216,7 @@ export class ChangeJournal {
+ 		this.#enqueue(async () => {
+ 			const record: ChangeRecord = {
+ 				type: "change",
++				origin: path.basename(this.dir),
+ 				at,
+ 				agent: input.agent,
+ 				parent: input.parent,
+@@ -259,6 +263,13 @@ export class ChangeJournal {
+ 		// Skip torn lines and the commit records written by older versions.
+-		return parseJsonlLenient<ChangeRecord | null>(text).filter(
+-			(record): record is ChangeRecord => record?.type === "change",
++		const records = parseJsonlLenient<ChangeRecord | null>(text);
++		const origin = path.basename(this.dir);
++		// An old journal in a fork can include the parent's edits, even ones after the fork point.
++		// Accept unstamped records only if the session header proves there was no parent.
++		const legacy = records.some(r => r?.type === "change" && r.origin === undefined)
++			? (await readSessionHeaderPrefix(`${this.dir}.jsonl`))?.header : undefined;
++		return records.filter(
++			(record): record is ChangeRecord => record?.type === "change" &&
++				(record.origin === undefined ? legacy !== undefined && !legacy.parentSession : record.origin === origin),
+ 		);
+ 	}
+ 
 diff --git a/packages/coding-agent/src/commit/selective/prelude.py b/packages/coding-agent/src/commit/selective/prelude.py
 index abfc9e5..42e12d1 100644
 --- a/packages/coding-agent/src/commit/selective/prelude.py
