@@ -25,7 +25,9 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 | `PATCH_BASE` | The omp version `omp-t3.patch` was made against. |
 | `t3-tool-calls.ts` | Per-call ACP tool ids and late tool updates. Copied into omp as `src/modes/acp/t3-tool-calls.ts`. |
 | `t3-retention.ts` | How long T3 keeps an idle session's process for a follow-up. Copied into omp as `src/modes/acp/t3-retention.ts`. |
-| `test/` | Unit tests for tool calls, image loops and the follow-up hold; two live ACP harnesses that use a few cents of Haiku per run (`acp-late-tool-updates.ts`, `acp-idle-hold.ts`); and harnesses that need no credentials (a local model endpoint): `acp-steer-paused-run.ts`, about 75 s, and `acp-child-message.ts` and `acp-commit-cwd.ts`, a few seconds each. |
+| `t3-fork-point.ts` | Ends a fork at the message or tool call T3 names. Copied into omp as `src/modes/acp/t3-fork-point.ts`. |
+| `t3-predictions.ts` | Sends omp's composer predictions to T3. Copied into omp as `src/modes/acp/t3-predictions.ts`. |
+| `test/` | Unit tests for tool calls, image loops and the follow-up hold; two live ACP harnesses that use a few cents of Haiku per run (`acp-late-tool-updates.ts`, `acp-idle-hold.ts`); and harnesses that need no credentials (a local model endpoint): `acp-steer-paused-run.ts`, about 75 s, and `acp-child-message.ts`, `acp-commit-cwd.ts` and `acp-fork-point.ts`, a few seconds each. |
 
 ## Install
 
@@ -88,6 +90,21 @@ T3 keys a tool row by its tool-call id and moves the row into whichever attempt 
 - a call's updates reach T3 only during the prompt that started it. An earlier prompt's job progress is dropped; its final frame (completed, failed or cancelled) opens a new row, `<id>:result`, in the open prompt, because T3 cannot update the old row without moving it. The old row keeps the last state it had in its own attempt (T3 marks a running row interrupted when the steer cancels its prompt). The model still gets the job's result as a follow-up message.
 
 Checks: `bun test test/t3-tool-calls.test.ts` covers the id and routing rules. `bun test/acp-late-tool-updates.ts <launcher>` runs a real steer over ACP (a background job finishes, gated by files, while the next prompt's foreground call runs) and exits 0 when no frame of the job reaches its old row during the next prompt and its final status shows on a new row; set `HARNESS_TRACE=1` to print every frame.
+
+## Forks at any step
+
+ACP's `session/fork` copies a whole session. The patch lets a client end the copy earlier: `_meta.omp.forkAt` lists the last steps to keep, newest first, each `{ "type": "tool", "id" }` or `{ "type": "message", "text" }` with an optional `at` (epoch milliseconds). The copy ends with the first one the session has. The capability is advertised as `sessionCapabilities.fork._meta.omp.forkAt`.
+
+- A tool call is found by omp's own id, which T3 stores with its row. A reply is found by its text, because the message ids omp puts on the wire do not outlive the process; Claude's narration between calls, which omp stores as thinking, counts as a reply. The time decides between several matches. This also works for threads from before the change.
+- A cut in the middle of parallel calls keeps the named call and the ones before it, and drops the rest (omp's own `navigateTree` with `keepPart`).
+- The source is copied, never opened, so a fork works while another process runs a prompt in it (can1357/oh-my-pi#22862).
+- A request whose steps are all unknown fails and leaves no session behind. T3 then falls back to handing the history over as text.
+
+Stock T3 forks omp threads only at their end; the buttons that use this are part of a patched T3. `bun test/acp-fork-point.ts <launcher>` checks all of it, and the predictions below, without credentials.
+
+## Predicted prompts
+
+After a completed turn omp's terminal predicts your next message and shows it in the empty composer. T3 can show such a suggestion for any ACP agent that sends `prompt_suggestions_update`, and says so with the client capability `session.promptSuggestions` while its prompt suggestions setting is on. `t3-predictions.ts` runs the terminal's own `ComposerPredictionController` for each T3 session, so prompt, model, cached context, usage records and the `composer.prediction*` settings are the same. Like in the terminal, each completed turn costs one more request over the cached conversation; `composer.predictions: false` turns it off.
 
 ## Repeated inspections
 

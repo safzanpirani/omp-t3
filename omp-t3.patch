@@ -49,7 +49,7 @@ index 041878a..c8a7bbb 100644
  		const message = result.details;
  		return {
 diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
-index 400df63..3a1de5c 100644
+index 400df63..d4a127e 100644
 --- a/packages/coding-agent/src/modes/acp/acp-agent.ts
 +++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
 @@ -72,6 +72,7 @@ import {
@@ -60,17 +60,19 @@ index 400df63..3a1de5c 100644
  import { PYTHON_KERNEL_CANCEL_BUDGET_MS } from "../../eval/py/kernel";
  import { loadAllMCPConfigs } from "../../mcp/config";
  import { MCPManager } from "../../mcp/manager";
-@@ -134,6 +135,9 @@ import {
+@@ -134,6 +135,11 @@ import {
  	mapAgentSessionEventToAcpSessionUpdates,
  	normalizeReplayToolArguments,
  } from "./acp-event-mapper";
++import { cutAtForkPoint, FORK_AT_CAPABILITY, forkStepsFrom } from "./t3-fork-point";
++import { drawsPromptSuggestions, predictPrompts, promptSuggestionsUpdate } from "./t3-predictions";
 +import { t3ToolCallBridge, t3ToolCalls } from "./t3-tool-calls";
 +import { type T3PromptOrigin, t3FollowUpHoldMs, t3PromptOrigin, t3SettledOrigin } from "./t3-retention";
 +import { isUserAuthoredQueuedMessage } from "../../session/queued-messages";
  import { ACP_TERMINAL_AUTH_FLAG } from "./terminal-auth";
  import { cfgDisabledExtensions, cfgExtensions } from "../../extensibility/settings";
  import {
-@@ -233,9 +237,13 @@ type PromptTurnState = {
+@@ -233,9 +239,13 @@ type PromptTurnState = {
  	abortController: AbortController;
  	cancelRequested: boolean;
  	settled: boolean;
@@ -84,7 +86,7 @@ index 400df63..3a1de5c 100644
  	/**
  	 * Delivery of streamed assistant `error` chunks this turn (the mapper
  	 * surfaces them as `agent_message_chunk`s). Resolves `true` once at least
-@@ -412,7 +420,12 @@ function steeringQueueFromMeta(meta: unknown): "steering" | "followUp" {
+@@ -412,7 +422,12 @@ function steeringQueueFromMeta(meta: unknown): "steering" | "followUp" {
  }
  
  type AcpLifetimeNotification = {
@@ -98,7 +100,7 @@ index 400df63..3a1de5c 100644
  	params: Record<string, unknown>;
  };
  
-@@ -453,6 +466,8 @@ type ManagedSessionRecord = {
+@@ -453,6 +468,8 @@ type ManagedSessionRecord = {
  	lifetimeUnsubscribe: (() => void) | undefined;
  	commandMetadataUnsubscribe: (() => void) | undefined;
  	lifetimeUpdatesReady: boolean;
@@ -107,7 +109,7 @@ index 400df63..3a1de5c 100644
  	pendingLifetimeNotifications: AcpLifetimeNotification[] | undefined;
  	closedError: RequestError | undefined;
  	extensionUserMessageTasks: Set<Promise<void>>;
-@@ -1117,7 +1132,8 @@ export class AcpAgent implements Agent {
+@@ -1117,7 +1134,8 @@ export class AcpAgent implements Agent {
  		return {
  			protocolVersion: PROTOCOL_VERSION,
  			agentInfo: {
@@ -117,7 +119,16 @@ index 400df63..3a1de5c 100644
  				title: "omp",
  				version: VERSION,
  			},
-@@ -1350,6 +1366,7 @@ export class AcpAgent implements Agent {
+@@ -1134,7 +1152,7 @@ export class AcpAgent implements Agent {
+ 				},
+ 				sessionCapabilities: {
+ 					list: {},
+-					fork: {},
++					fork: FORK_AT_CAPABILITY,
+ 					resume: {},
+ 					close: {},
+ 				},
+@@ -1350,6 +1368,7 @@ export class AcpAgent implements Agent {
  				const pendingPrompt = Promise.withResolvers<PromptResponse>();
  				record.promptTurn = {
  					abortController: new AbortController(),
@@ -125,7 +136,7 @@ index 400df63..3a1de5c 100644
  					cancelRequested: false,
  					settled: false,
  					settlementHandler: undefined,
-@@ -1394,7 +1411,9 @@ export class AcpAgent implements Agent {
+@@ -1394,7 +1413,9 @@ export class AcpAgent implements Agent {
  				// failure for the wire instead of letting transport.ts wrap it as a generic
  				// -32603 internal error.
  				const owningTurn = record.promptTurn;
@@ -136,7 +147,7 @@ index 400df63..3a1de5c 100644
  					if (!this.#ownsSettlement(record, owningTurn)) {
  						logger.debug("ACP prompt run rejected after cancel/supersede", { error });
  						return;
-@@ -1925,10 +1944,25 @@ export class AcpAgent implements Agent {
+@@ -1925,10 +1946,25 @@ export class AcpAgent implements Agent {
  			throw RequestError.invalidParams({ method: SESSION_STEERING_METHOD }, "prompt is empty");
  		}
  		const queue = steeringQueueFromMeta(params._meta);
@@ -163,7 +174,61 @@ index 400df63..3a1de5c 100644
  				// Not admitted only when no client prompt owns the turn:
  				// idle (nothing to inject into — the host resubmits
  				// through `session/prompt` as a fresh turn), an autonomous
-@@ -2100,11 +2134,13 @@ export class AcpAgent implements Agent {
+@@ -2039,27 +2075,43 @@ export class AcpAgent implements Agent {
+ 	}
+ 
+ 	async #forkManagedSession(params: ForkSessionRequest): Promise<ManagedSessionRecord> {
+-		const sourcePath = await this.#resolveForkSourceSessionPath(params.sessionId);
++		const steps = forkStepsFrom(params._meta);
++		// A copy cut at an earlier step leaves a running turn alone.
++		const sourcePath = await this.#resolveForkSourceSessionPath(params.sessionId, steps !== undefined);
++		const cwd = path.resolve(params.cwd);
+ 		const { session, setToolUIContext } = normalizeCreatedAcpSession(
+-			await this.#createSession(path.resolve(params.cwd), {
++			await this.#createSession(cwd, {
+ 				interactivePrompts: this.#clientCapabilities?.elicitation?.form != null,
+ 			}),
+ 		);
++		let forkPath: string | undefined;
+ 		try {
+-			const success = await session.switchSession(sourcePath);
+-			if (!success) {
++			// Copy the source instead of opening it: another live process may own its file, and opening
++			// a session writes to it (can1357/oh-my-pi#22862).
++			const fork = await SessionManager.forkFrom(sourcePath, cwd, session.sessionManager.getSessionDir(), undefined, {
++				trigger: "fork",
++				// The source may be mid-turn in its own process.
++				repairInterruptedTail: true,
++			});
++			forkPath = fork.getSessionFile();
++			await fork.close();
++			if (!forkPath) throw new Error(`ACP session fork failed: ${params.sessionId}`);
++			if (!(await session.switchSession(forkPath))) {
+ 				throw new Error(`ACP session fork was cancelled: ${params.sessionId}`);
+ 			}
+-			const forked = await session.fork();
+-			if (!forked) {
+-				throw new Error(`ACP session fork failed: ${params.sessionId}`);
+-			}
++			if (steps) await cutAtForkPoint(session, steps);
+ 			await this.#leaveJournaledPlanMode(session);
++			return await this.#registerPreparedSession(session, params.mcpServers ?? [], setToolUIContext);
+ 		} catch (error) {
+-			await this.#disposeStandaloneSession(session);
++			// Registration disposes its own record if an extension or MCP server fails to start.
++			if (!session.isDisposed) await this.#disposeStandaloneSession(session);
++			if (forkPath) {
++				await session.sessionManager.dropSession(forkPath).catch(dropError => {
++					logger.warn("Failed to delete orphaned ACP session fork", { forkPath, error: dropError });
++				});
++			}
+ 			throw error;
+ 		}
+-		return await this.#registerPreparedSession(session, params.mcpServers ?? [], setToolUIContext);
+ 	}
+ 
+ 	async #openStoredSession(
+@@ -2100,11 +2152,13 @@ export class AcpAgent implements Agent {
  				logger.warn("ACP terminal output update failed", { toolCallId: update.toolCallId, error });
  			});
  		});
@@ -180,7 +245,7 @@ index 400df63..3a1de5c 100644
  			isToolCallPublished(toolCallId, toolName, customWireName, emittedName) {
  				const entry = record.promptTurn?.publishedToolCalls.get(toolCallId);
  				return entry && (entry.name === toolName || entry.name === customWireName || entry.name === emittedName)
-@@ -2116,6 +2152,7 @@ export class AcpAgent implements Agent {
+@@ -2116,6 +2170,7 @@ export class AcpAgent implements Agent {
  			},
  			get deferAgentInitiatedTurns() {
  				const promptTurn = record.promptTurn;
@@ -188,14 +253,31 @@ index 400df63..3a1de5c 100644
  				return !promptTurn || promptTurn.settled || promptTurn.cancelRequested;
  			},
  		});
-@@ -2126,8 +2163,47 @@ export class AcpAgent implements Agent {
+@@ -2126,8 +2181,63 @@ export class AcpAgent implements Agent {
  		try {
  			const unsubscribeEvents = session.subscribe(event => {
  				this.#handleLifetimeEvent(record, event);
 +				// A turn omp started itself (a background job's result) ends with no prompt to settle.
 +				if (event.type === "agent_end" && record.promptTurn === undefined) record.keepWarmAfterTurn?.();
  			});
- 			record.lifetimeUnsubscribe = unsubscribeEvents;
+-			record.lifetimeUnsubscribe = unsubscribeEvents;
++			const stopPredictions = drawsPromptSuggestions(this.#clientCapabilities)
++				? predictPrompts(session, choices => {
++						if (!record.lifetimeUpdatesReady) return;
++						this.#trackLifetimeDelivery(
++							record,
++							"prompt_suggestions_update",
++							this.#connection.sessionUpdate({
++								sessionId: record.protocolSessionId,
++								update: promptSuggestionsUpdate(choices),
++							}),
++						);
++					})
++				: undefined;
++			record.lifetimeUnsubscribe = () => {
++				unsubscribeEvents();
++				stopPredictions?.();
++			};
 +			if (process.env.OMP_TASK_BACKEND === "t3") {
 +				// T3 tracks one deadline per session. A compaction can start or finish
 +				// during the follow-up window, so neither hold can replace the other.
@@ -236,7 +318,20 @@ index 400df63..3a1de5c 100644
  			await this.#configureExtensions(record);
  			await this.#configureMcpServers(record, mcpServers);
  			this.#sessions.set(record.protocolSessionId, record);
-@@ -2309,12 +2385,14 @@ export class AcpAgent implements Agent {
+@@ -2278,10 +2388,10 @@ export class AcpAgent implements Agent {
+ 		);
+ 	}
+ 
+-	async #resolveForkSourceSessionPath(sessionId: string): Promise<string> {
++	async #resolveForkSourceSessionPath(sessionId: string, midTurn: boolean): Promise<string> {
+ 		const loaded = this.#sessions.get(sessionId);
+ 		if (loaded) {
+-			if (isPromptTurnInFlight(loaded.promptTurn)) {
++			if (!midTurn && isPromptTurnInFlight(loaded.promptTurn)) {
+ 				throw new Error(`ACP session fork is unavailable while a prompt is in progress: ${sessionId}`);
+ 			}
+ 			await loaded.session.sessionManager.flush();
+@@ -2309,12 +2419,14 @@ export class AcpAgent implements Agent {
  			return;
  		}
  
@@ -253,7 +348,7 @@ index 400df63..3a1de5c 100644
  			record.toolArgsById.set(event.toolCallId, event.args);
  		}
  
-@@ -2332,13 +2410,16 @@ export class AcpAgent implements Agent {
+@@ -2332,13 +2444,16 @@ export class AcpAgent implements Agent {
  			event.type === "message_update" &&
  			event.message.role === "assistant" &&
  			event.assistantMessageEvent.type === "error";
@@ -277,7 +372,7 @@ index 400df63..3a1de5c 100644
  			if (!this.#canDeliver(record, promptTurn)) return;
  			if (notification.update.sessionUpdate === "tool_call") {
  				record.openToolCallIds.add(notification.update.toolCallId);
-@@ -2371,7 +2452,7 @@ export class AcpAgent implements Agent {
+@@ -2371,7 +2486,7 @@ export class AcpAgent implements Agent {
  			await delivery;
  		}
  		if (!this.#canDeliver(record, promptTurn)) return;
@@ -286,7 +381,7 @@ index 400df63..3a1de5c 100644
  			record.toolArgsById.delete(event.toolCallId);
  		}
  		this.#clearLiveAssistantMessageAfterEvent(record, event);
-@@ -2567,6 +2648,9 @@ export class AcpAgent implements Agent {
+@@ -2567,6 +2682,9 @@ export class AcpAgent implements Agent {
  			promptTurn.reject(error);
  			return;
  		}
@@ -296,7 +391,7 @@ index 400df63..3a1de5c 100644
  		promptTurn.resolve(response ?? { stopReason: "end_turn" });
  	}
  
-@@ -3107,7 +3191,11 @@ export class AcpAgent implements Agent {
+@@ -3107,7 +3225,11 @@ export class AcpAgent implements Agent {
  	}
  
  	async #buildAvailableCommands(session: AgentSession): Promise<AvailableCommand[]> {
@@ -349,6 +444,38 @@ index bf1a586..6d75fe8 100644
  /**
   * What a client shows of a displayed custom message. Its content addresses the model; a finished
   * background job becomes one line per job, since its output is on the call's own card or in the
+diff --git a/packages/coding-agent/src/modes/controllers/composer-prediction-controller.ts b/packages/coding-agent/src/modes/controllers/composer-prediction-controller.ts
+index b76ef9b..b231827 100644
+--- a/packages/coding-agent/src/modes/controllers/composer-prediction-controller.ts
++++ b/packages/coding-agent/src/modes/controllers/composer-prediction-controller.ts
+@@ -80,15 +80,18 @@ export class ComposerPredictionController {
+ 	readonly #deadlineMs: number | undefined;
+ 	/** Metrics sink; the global provider when unset. */
+ 	readonly #meterProvider: MeterProvider | undefined;
++	/** Told about each offered prediction, for a host that draws it outside the terminal. */
++	readonly #onOffer: ((choices: readonly string[]) => void) | undefined;
+ 	#abort: AbortController | undefined;
+ 	/** Reactive: the composer's ghost reads {@link choices}, so offering or retiring repaints it. */
+ 	readonly #prediction = signal<Prediction | undefined>(undefined);
+ 	#restoredBranch: { entryId: string; leafId: string | null; current: boolean } | undefined;
+ 
+-	constructor(ctx: PredictionContext, options: { deadlineMs?: number; meterProvider?: MeterProvider } = {}) {
++	constructor(ctx: PredictionContext, options: { deadlineMs?: number; meterProvider?: MeterProvider; onOffer?: (choices: readonly string[]) => void } = {}) {
+ 		this.#ctx = ctx;
+ 		this.#deadlineMs = options.deadlineMs;
+ 		this.#meterProvider = options.meterProvider;
++		this.#onOffer = options.onOffer;
+ 	}
+ 
+ 	/** The prediction's alternatives for the conversation as it stands now, most likely first, if one is ready. */
+@@ -312,6 +315,7 @@ export class ComposerPredictionController {
+ 		if (!choices) return "skipped";
+ 		// Counted as shown by the composer's first frame that paints it (`shown()`), not here.
+ 		this.#prediction.set({ choices, source, shownAt: undefined, acceptDelayMs: undefined, rank: undefined });
++		this.#onOffer?.(choices);
+ 		return "offered";
+ 	}
+ 
 diff --git a/packages/coding-agent/src/prompts/tools/commit.md b/packages/coding-agent/src/prompts/tools/commit.md
 index b3dac98..7942b37 100644
 --- a/packages/coding-agent/src/prompts/tools/commit.md
@@ -417,7 +544,7 @@ index da0ca58..e38e8fe 100644
  		loopSignal?.removeEventListener("abort", trySupersede);
  		arrivalSignal.removeEventListener("abort", trySupersede);
 diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
-index d67586e..dccc9ed 100644
+index d67586e..d02fdaf 100644
 --- a/packages/coding-agent/src/session/agent-session.ts
 +++ b/packages/coding-agent/src/session/agent-session.ts
 @@ -708,6 +708,7 @@ import {
@@ -504,6 +631,19 @@ index d67586e..dccc9ed 100644
  		const richText = input.richText;
  		const notice =
  			!options?.preparedInput && attribution === "user"
+@@ -15926,7 +15961,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+ 		const content = message.content
+ 			.slice(0, keepPart + 1)
+ 			.filter(part => part.type !== "toolCall" || results.has(part.id));
+-		const { errorMessage: _, ...rest } = message;
++		// Anthropic refuses a turn that ends in thinking; narration is what the user read, so it stays as text.
++		const end = content.at(-1);
++		if (end?.type === "thinking" && end.narration) content[content.length - 1] = { type: "text", text: end.thinking };
++		// A Responses payload replays every item of the reply, the calls cut off here included.
++		const { errorMessage: _, providerPayload: __, ...rest } = message;
+ 		let leafId = this.sessionManager.appendMessageToBranch(
+ 			{ ...rest, content, stopReason: content.at(-1)?.type === "toolCall" ? "toolUse" : "stop" },
+ 			this.sessionManager.getEntry(entryId)!.parentId,
 diff --git a/packages/coding-agent/src/session/idle-maintenance.ts b/packages/coding-agent/src/session/idle-maintenance.ts
 index 2cef4b4..5772edb 100644
 --- a/packages/coding-agent/src/session/idle-maintenance.ts
