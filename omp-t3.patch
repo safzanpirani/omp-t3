@@ -307,6 +307,15 @@ diff --git a/packages/coding-agent/src/eval/touch-hook/stage.ts b/packages/codin
 index 62f47bd..779b437 100644
 --- a/packages/coding-agent/src/eval/touch-hook/stage.ts
 +++ b/packages/coding-agent/src/eval/touch-hook/stage.ts
+@@ -42,7 +42,7 @@
+ export async function touchHookDir(): Promise<string> {
+ 	const dir = path.join(getAgentCacheDir(), "touch-hook", HOOK_HASH);
+ 	// `BUN_OPTIONS=--preload=<path>` cannot quote a path with whitespace.
+-	if (/\s/.test(dir)) return stageRunnerFiles("omp-touch-hook", HOOK_FILES);
++	if (/\s/.test(dir)) return fs.promises.realpath(await stageRunnerFiles("omp-touch-hook", HOOK_FILES));
+ 	for (const name in HOOK_FILES) {
+ 		const target = path.join(dir, name);
+ 		if (fs.existsSync(target)) continue;
 @@ -59,5 +59,6 @@ export async function touchHookDir(): Promise<string> {
  			if (!fs.existsSync(target)) throw error;
  		}
@@ -1098,7 +1107,24 @@ index 9a91b50..8f1a10f 100644
  import { ToolAbortError } from "./tool-errors";
  import { ToolError } from "./tool-errors";
  import { toolResult } from "./tool-result";
-@@ -2108,6 +2109,8 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
+@@ -1427,7 +1428,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
+ 		}
+ 		if (options.notices) {
+ 			for (const notice of options.notices) {
+-				if (notice) notices.push(notice);
++				if (notice && notice !== PIPE_LOSS_NOTICE) notices.push(notice);
+ 			}
+ 		}
+ 		if ("exited" in result && result.exited) notices.push(ENDED_BY_EXIT_NOTICE);
+@@ -1449,6 +1450,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
+ 		if (notices.length > 0) outputLines.push("", ...notices);
+ 		// Shaped output already leads with its exit status.
+ 		if (failedExit && !shaped?.text?.startsWith("[exit code ")) outputLines.push("", formatExitCodeNotice(exitCode));
++		if (options.notices?.includes(PIPE_LOSS_NOTICE)) outputLines.push("", PIPE_LOSS_NOTICE);
+ 		const outputText = outputLines.join("\n");
+ 
+ 		// Timeouts are not failures — the command ran its course. Return an error
+@@ -2108,6 +2110,8 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
  			}
  		}
  

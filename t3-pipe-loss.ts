@@ -29,20 +29,21 @@ interface List {
 	before: boolean;
 	/** A `<( )` whose programs inherit a pipe, unless they are given another stdin. */
 	shares: boolean;
-	/** Where the current command starts. */
-	start: number;
+	/** A redirection on this command, not text in one of its arguments. */
+	nullStdin: boolean;
+	quoted?: boolean;
 }
 
-const NULL_STDIN = /<\s*\/dev\/null/;
+const NULL_STDIN = /^<\s*\/dev\/null(?=$|[\s;&|()<>])/;
 
 /** Whether `command` has one of the shapes above. A scan, not a parse: a rare odd script may be misjudged. */
 export function mayLosePipedData(command: string): boolean {
 	if (!command.includes("<(") && !command.includes(">(") && !command.includes("|")) return false;
 	const lists: List[] = [];
-	const open = (kind: List["kind"], base: boolean, start: number, shares = false) => {
-		lists.push({ kind, base, piped: base, output: false, before: false, shares, start });
+	const open = (kind: List["kind"], base: boolean, shares = false) => {
+		lists.push({ kind, base, piped: base, output: false, before: false, shares, nullStdin: false });
 	};
-	open("script", false, 0);
+	open("script", false);
 	const heredocs: { word: string; tabs: boolean }[] = [];
 	// Whether a word here would be a command's name (or a keyword).
 	let naming = true;
@@ -50,6 +51,20 @@ export function mayLosePipedData(command: string): boolean {
 		const list = lists.at(-1)!;
 		const ch = command[i]!;
 		const next = command[i + 1];
+		if (list.quoted) {
+			if (ch === "\\") i++;
+			else if (ch === '"') list.quoted = false;
+			else if (ch === "$" && next === "(") {
+				open("substitution", list.piped && command[i + 2] !== "(");
+				naming = true;
+				i++;
+			}
+			continue;
+		}
+		if (ch === "\\" && next === "\n") {
+			i++;
+			continue;
+		}
 		const wordStart = i === 0 || /[\s;&|(){}]/.test(command[i - 1]!);
 		const keyword = naming && wordStart ? /^[a-z{}!]+(?=[\s;&|)]|$)/.exec(command.slice(i, i + 8))?.[0] : undefined;
 		if (/\s/.test(ch) && ch !== "\n") continue;
@@ -59,12 +74,12 @@ export function mayLosePipedData(command: string): boolean {
 		}
 		if (keyword && /^(?:do|then|else|elif|time|!)$/.test(keyword)) {
 			i += keyword.length - 1;
-			list.start = i;
+			list.nullStdin = false;
 			continue;
 		}
 		if (keyword && /^(?:\{|while|until|for|select|if|case)$/.test(keyword)) {
 			i += keyword.length - 1;
-			open(keyword === "{" ? "{ }" : "loop", list.piped, i);
+			open(keyword === "{" ? "{ }" : "loop", list.piped);
 			// The words after `for`, `select` and `case` are no commands.
 			naming = !/^(?:for|select|case)$/.test(keyword);
 			continue;
@@ -75,9 +90,11 @@ export function mayLosePipedData(command: string): boolean {
 				: list.kind === "loop"
 					? keyword !== undefined && /^(?:done|fi|esac)$/.test(keyword)
 					: ch === ")" && list.kind !== "script";
+		// A newline after `|` continues the pipeline, even across a comment.
+		if (ch === "\n" && list.piped && naming && !heredocs.length) continue;
 		naming = false;
 		if (closes) {
-			if (list.shares && !NULL_STDIN.test(command.slice(list.start, i))) return true;
+			if (list.shares && !list.nullStdin) return true;
 			lists.pop();
 			if (list.kind !== "substitution") lists.at(-1)!.output ||= list.output || list.before;
 			i += (keyword?.length ?? 1) - 1;
@@ -86,7 +103,7 @@ export function mayLosePipedData(command: string): boolean {
 		} else if (ch === "'") {
 			i = end(command.indexOf("'", i + 1), command);
 		} else if (ch === '"') {
-			while (++i < command.length && command[i] !== '"') if (command[i] === "\\") i++;
+			list.quoted = true;
 		} else if (ch === "<" && next === "<" && command[i + 2] === "<") {
 			i += 2;
 		} else if (ch === "<" && next === "<") {
@@ -97,11 +114,14 @@ export function mayLosePipedData(command: string): boolean {
 			if (ch === ">" && list.piped) return true;
 			if (ch === ">") list.output = true;
 			// Its own stdin is not the shape: `<(a | b)` is judged by what is in it.
-			open("substitution", false, i, list.piped);
+			open("substitution", false, list.piped);
 			naming = true;
 			i++;
+		} else if (ch === "<" && NULL_STDIN.test(command.slice(i))) {
+			list.nullStdin = true;
 		} else if (ch === "(") {
-			open(command[i - 1] === "$" ? "substitution" : "( )", list.piped, i);
+			// An arithmetic expression's `&` is bitwise, not a background job.
+			open(command[i - 1] === "$" ? "substitution" : "( )", list.piped && next !== "(");
 			naming = true;
 		} else if (ch === "|" && next !== "|" && command[i - 1] !== ">") {
 			if (list.output) return true;
@@ -114,7 +134,7 @@ export function mayLosePipedData(command: string): boolean {
 			naming = true; // A `case` pattern's.
 		} else if (ch === ";" || ch === "&" || ch === "|" || ch === "\n") {
 			if (ch === "&" && next !== "&") {
-				if (list.output || (list.base && !NULL_STDIN.test(command.slice(list.start, i)))) return true;
+				if (list.output || (list.base && !list.nullStdin)) return true;
 			}
 			if (ch === next && ch !== "\n") i++;
 			list.piped = list.base;
@@ -130,7 +150,7 @@ export function mayLosePipedData(command: string): boolean {
 					}
 				}
 			}
-			if (list.kind !== "substitution") list.start = i;
+			if (list.kind !== "substitution") list.nullStdin = false;
 			naming = true;
 		}
 	}
