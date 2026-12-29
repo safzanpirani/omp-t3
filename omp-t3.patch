@@ -1208,3 +1208,39 @@ index 2507483..6135c5d 100644
  		// Best-effort cache invalidation: drop github-cache rows for any issue/PR
  		// number touched by a mutating `gh` subcommand inside this bash call so
  		// subsequent issue:// / pr:// reads pick up the post-mutation state
+diff --git a/packages/coding-agent/src/tools/read.ts b/packages/coding-agent/src/tools/read.ts
+index 9931b69..d819a1c 100644
+--- a/packages/coding-agent/src/tools/read.ts
++++ b/packages/coding-agent/src/tools/read.ts
+@@ -3111,22 +3111,23 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>,
+ 					if (delimitedResult) return delimitedResult;
+ 					// A numeric pair can also be a literal filename plus a selector. Diagnose it only after lookup
+ 					// failed, and find the base the way a corrected read would: literally, else by unique suffix.
+-					if (localTarget.sel && /^\d+$/.test(localTarget.sel)) {
++					// Either half can carry :raw, depending on how the selector was spelled.
++					const end = localTarget.sel?.replace(/^raw:|:raw$/i, "");
++					if (end && /^\d+$/.test(end)) {
+ 						const prefix = splitPathAndSel(localReadPath);
++						const start = prefix.sel?.replace(/^raw:|:raw$/i, "");
+ 						if (
+-							prefix.sel &&
+-							/^\d+$/.test(prefix.sel) &&
++							start &&
++							/^\d+$/.test(start) && Number(start) > 0 &&
+ 							((await probeLiteralPathExists(prefix.path, this.session.cwd)) === "exists" ||
+ 								(!isRemoteMountPath(absolutePath) &&
+ 									(await findSuffixMatchCached(this.session, suffixCache, prefix.path, signal)) !== null))
+ 						) {
+ 							// `file:10:5` is usually a line and column; a reversed range would only fail again.
+-							const range =
+-								Number(localTarget.sel) > Number(prefix.sel)
+-									? ` or :${prefix.sel}-${localTarget.sel} for a range`
+-									: "";
++							const raw = start !== prefix.sel || end !== localTarget.sel ? ":raw" : "";
++							const range = Number(end) > Number(start) ? ` or :${start}-${end}${raw} for a range` : "";
+ 							throw new ToolError(
+-								`Invalid line selector ':${prefix.sel}:${localTarget.sel}'. Use :${prefix.sel} for a single line${range}.`,
++								`Invalid line selector ':${prefix.sel}:${localTarget.sel}'. Use :${start}${raw} for a single line${range}.`,
+ 							);
+ 						}
+ 					}
