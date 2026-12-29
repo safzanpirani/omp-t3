@@ -29,7 +29,7 @@ const [, , preview = "", attempt = "", after = ""] = await runTools(launcher, re
 const history = git("log", "--reverse", "--format=%s", "--name-only").trim().replace(/\s+/g, " ");
 finish([
 	[preview.includes("console.log(n());"), "the partial diff remains available for inspection"],
-	[attempt.includes("partial new file: new.ts") && attempt.includes("show(") && attempt.includes("drop("), `refuses the fragment and explains recovery (${attempt.slice(-300)})`],
+	[attempt.includes("partial new file: new.ts") && attempt.includes('await d.show("new.ts")') && attempt.includes("await d.take") && attempt.includes('await d.drop("new.ts")'), `refuses the fragment and explains recovery (${attempt.slice(-300)})`],
 	[after.trim() === "unborn", `the rejected commit leaves HEAD and the index untouched (${after})`],
 	[history === "Only mine mine.txt Reviewed whole file new.ts", `drop and explicit review work (${history})`],
 	[git("show", "HEAD:new.ts") === complete && readFileSync(join(repo, "new.ts"), "utf8") === complete, "HEAD and disk both contain the complete file"],

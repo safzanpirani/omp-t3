@@ -12,7 +12,7 @@ index 210fc3a..6d37fd5 100644
  	if (emptyAmend && !request.allowEmpty && draft.needsReview) {
  		throw new Error(
 diff --git a/packages/coding-agent/src/commit/selective/draft.ts b/packages/coding-agent/src/commit/selective/draft.ts
-index ee9ab7e..ec5b695 100644
+index ee9ab7e..8fab6dc 100644
 --- a/packages/coding-agent/src/commit/selective/draft.ts
 +++ b/packages/coding-agent/src/commit/selective/draft.ts
 @@ -18,6 +18,7 @@ import * as path from "node:path";
@@ -65,7 +65,7 @@ index ee9ab7e..ec5b695 100644
  		const changes: SelectedChange[] = [];
  		for (const file of this.#files) {
  			if (file.whole) {
-@@ -844,6 +862,13 @@ export class Draft {
+@@ -844,6 +862,14 @@ export class Draft {
  			}
  			if (file.selected.size === 0) continue;
  			const content = fromLines(buildContent(lineAttribution(file), file.selected));
@@ -73,7 +73,8 @@ index ee9ab7e..ec5b695 100644
 +			if (purpose === "commit" && file.head === null && content !== file.work) {
 +				const path = JSON.stringify(file.path);
 +				throw new Error(
-+					`Refusing to create a partial new file: ${file.path}. Review show(${path}), then take the missing units or drop(${path}) to leave the file out.`,
++					`Refusing to create a partial new file: ${file.path}. Run await d.show(${path}). ` +
++						`If the entire file belongs in this commit, use await d.take with the missing unit IDs. Otherwise run await d.drop(${path}) to leave it out.`,
 +				);
 +			}
  			// A partly reverted deletion keeps the file, with its HEAD mode.
