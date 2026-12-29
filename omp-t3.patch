@@ -1,5 +1,18 @@
+diff --git a/packages/coding-agent/src/commit/selective/apply.ts b/packages/coding-agent/src/commit/selective/apply.ts
+index 210fc3a..6d37fd5 100644
+--- a/packages/coding-agent/src/commit/selective/apply.ts
++++ b/packages/coding-agent/src/commit/selective/apply.ts
+@@ -119,7 +119,7 @@ export async function commitSelection(
+ 		signal?: AbortSignal;
+ 	},
+ ): Promise<CommitOutcome> {
+-	const changes = draft.selection();
++	const changes = draft.selection("commit");
+ 	const emptyAmend = request.amend === true && changes.length === 0;
+ 	if (emptyAmend && !request.allowEmpty && draft.needsReview) {
+ 		throw new Error(
 diff --git a/packages/coding-agent/src/commit/selective/draft.ts b/packages/coding-agent/src/commit/selective/draft.ts
-index ee9ab7e..61987e3 100644
+index ee9ab7e..ec5b695 100644
 --- a/packages/coding-agent/src/commit/selective/draft.ts
 +++ b/packages/coding-agent/src/commit/selective/draft.ts
 @@ -18,6 +18,7 @@ import * as path from "node:path";
@@ -43,6 +56,29 @@ index ee9ab7e..61987e3 100644
  	const parents = new Map<string, string | undefined>();
  	for (const record of records) {
  		if (!parents.has(record.agent) || record.parent !== undefined) parents.set(record.agent, record.parent);
+@@ -823,7 +841,7 @@ export class Draft {
+ 	}
+ 
+ 	/** Exact content to commit per path with anything selected. */
+-	selection(): SelectedChange[] {
++	selection(purpose: "preview" | "commit" = "preview"): SelectedChange[] {
+ 		const changes: SelectedChange[] = [];
+ 		for (const file of this.#files) {
+ 			if (file.whole) {
+@@ -844,6 +862,13 @@ export class Draft {
+ 			}
+ 			if (file.selected.size === 0) continue;
+ 			const content = fromLines(buildContent(lineAttribution(file), file.selected));
++			// A partial addition has no base in HEAD. Keep the preview available for review.
++			if (purpose === "commit" && file.head === null && content !== file.work) {
++				const path = JSON.stringify(file.path);
++				throw new Error(
++					`Refusing to create a partial new file: ${file.path}. Review show(${path}), then take the missing units or drop(${path}) to leave the file out.`,
++				);
++			}
+ 			// A partly reverted deletion keeps the file, with its HEAD mode.
+ 			const mode = file.mode ?? file.headMode;
+ 			const before = file.head === null || file.headMode === null ? null : { text: file.head, mode: file.headMode };
 diff --git a/packages/coding-agent/src/commit/selective/journal.ts b/packages/coding-agent/src/commit/selective/journal.ts
 index 814c257..616faec 100644
 --- a/packages/coding-agent/src/commit/selective/journal.ts
