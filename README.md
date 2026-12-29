@@ -9,8 +9,10 @@ A small layer on top of [omp](https://github.com/can1357/oh-my-pi) for people wh
 5. A message you send while the agent waits on background work it started reaches the model at once. omp keeps a prompt open until its background jobs end, so stock omp answers such a steer with `promptRequired`, and T3 can only queue the message until the job finishes (you see it queued until you press Stop).
 6. What omp tells the agent on its own (a reminder of an extension, a finished background job) carries a title: every displayed custom message goes out as `user_message_chunk` with `_meta.omp.note`, which is `details.title` or the custom type in words. T3 builds with `displayedNoteTitle` show it as a quiet row; others drop it as before.
 7. `commit.draft()` in a Python eval cell follows `os.chdir`: a cell that moved to another repository drafts that one instead of the session's. After T3 loads a session again, a draft still selects what the agent wrote before. A `take`, `drop`, `only` or `commit` without `await` makes the next draft, diff or commit fail and names the call.
+8. A selective commit cannot create a new file from only some of its lines. You can still preview the selection with `await d.diff()`. If the commit fails, run `await d.show("file")`. Select the missing units with `await d.take("file", "1a", "1b")` using the IDs you reviewed, or leave the file out with `await d.drop("file")`.
+9. After `cd`, `lsp status` identifies the session directory it reports on. Use absolute file paths for symbol lookups outside that directory. If you type `read file:2:4:raw` and only `file` exists, the error suggests `:2-4:raw`.
 
-omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEND=t3` environment variable is set, and only the launcher this repo installs sets it.
+The installer keeps your terminal copy of omp separate. Its `omp-t3` launcher sets `OMP_TASK_BACKEND=t3` to enable the T3 integration.
 
 ## Files
 
@@ -28,7 +30,7 @@ omp in a terminal is not affected. The layer only acts when the `OMP_TASK_BACKEN
 | `t3-retention.ts` | How long T3 keeps an idle session's process for a follow-up. Copied into omp as `src/modes/acp/t3-retention.ts`. |
 | `t3-fork-point.ts` | Ends a fork at the message or tool call T3 names. Copied into omp as `src/modes/acp/t3-fork-point.ts`. |
 | `t3-predictions.ts` | Sends omp's composer predictions to T3. Copied into omp as `src/modes/acp/t3-predictions.ts`. |
-| `test/` | Unit tests for tool calls, image loops and the follow-up hold; two live ACP harnesses that use a few cents of Haiku per run (`acp-late-tool-updates.ts`, `acp-idle-hold.ts`); and harnesses that need no credentials (a local model endpoint): `acp-steer-paused-run.ts`, about 75 s, and `acp-child-message.ts`, `acp-commit-cwd.ts`, `acp-commit-reload.ts` and `acp-fork-point.ts`, a few seconds each. |
+| `test/` | Unit tests and ACP checks. `acp-late-tool-updates.ts` and `acp-idle-hold.ts` use a few cents of Haiku per run. The local checks below need no credentials. |
 
 ## Install
 
@@ -37,7 +39,7 @@ You need Bun, `patch`, and T3 Code with its MCP tools enabled for agents (the de
 ```sh
 git clone https://github.com/safzanpirani/omp-t3 ~/omp-t3
 ~/omp-t3/omp-t3-update                   # same version as the omp on your PATH
-~/omp-t3/omp-t3-update --version 19.8.6  # version targeted by the current patch
+~/omp-t3/omp-t3-update --version "$(cat ~/omp-t3/PATCH_BASE)"  # version targeted by the current patch
 ```
 
 This builds the patched omp in a staging directory, compiles it into one executable, checks that it starts, then installs it as `~/.local/opt/omp-t3/<version>`, points `~/.local/opt/omp-t3/current` at it and writes `~/.local/bin/omp-t3`. A failed build leaves the installed one in place. A throwaway install sets both `OMP_T3_ROOT` (install root) and `OMP_T3_LAUNCHER` (launcher path); setting only one is refused, so a test build cannot touch the live install.
@@ -58,7 +60,7 @@ When omp calls `task` inside a T3 thread, `t3-backend.ts` calls T3's `delegate_t
 
 The result text tells the model that the children are not omp jobs, so it should not call omp's `wait` tool for them.
 
-The parent writes to a child the way it writes to a native subagent: `write agent://<name>`. `messageT3Child` looks the name up among this thread's children in T3 (the newest one when a name was reused) and sends the text with `t3_thread_send`: a running child is steered, a finished one gets a new task. The lookup asks T3 each time, so it also works after omp restarted. `bun test/acp-child-message.ts <launcher>` checks it against a local stand-in for T3.
+Use `write agent://<name>` for a local agent or a direct T3 child. The parent looks up its children on each send, even after a restart. If several children share the name, the newest one gets the message. A running child receives a steer. A finished child gets a new task. To reach a parent or sibling, find its thread ID with `t3_thread_list` (`includeSubagents: true`) and pass that ID to `t3_thread_send`.
 
 How a spawn maps to `delegate_task`:
 
@@ -154,6 +156,16 @@ The bridge also enables idle compaction without the idle recap. A scheduled or r
 Stock T3 ignores the notification. The patched T3 build adds a one-minute grace period to the deadline and checks idle sessions every two minutes. A normal 15-minute hold therefore keeps the process for about 16 minutes. T3 can release it later if other work still needs it.
 
 `bun test/acp-steer-paused-run.ts <launcher>` checks the follow-up hold with a local fixture. `bun test/acp-idle-hold.ts <launcher> [model]` disables that window and checks compaction with a live model. The live test costs a cent or two.
+## Check the patched tools
+
+From the repository root, run these checks against the `omp-t3` launcher. They start temporary ACP sessions with a local model endpoint. The messaging check uses a local T3 stand-in.
+
+```sh
+for check in child-message commit-cwd commit-reload commit-new-file lsp-status read-range; do
+  bun "test/acp-$check.ts" "$(command -v omp-t3)" || exit 1
+done
+```
+
 
 ## After an omp release
 
