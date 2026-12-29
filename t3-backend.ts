@@ -122,7 +122,7 @@ async function callT3<T>(
  * Send a message to the T3 child thread this session's `task` call started under `name`, for
  * `write agent://<name>`: it steers a running child and gives a finished one a new task. T3 itself
  * lists the children, so this also works after omp restarted. The newest child wins when a name was
- * reused. Returns undefined when the backend is off or no child has that name.
+ * reused. Returns undefined when the backend is off.
  */
 export async function messageT3Child(
 	session: ToolSession,
@@ -155,7 +155,12 @@ export async function messageT3Child(
 	const exact = matches.filter(thread => thread.title === name);
 	const candidates = exact.length ? exact : matches;
 	const child = candidates.reduce<ThreadList["threads"][number] | undefined>((a, b) => (a && a.createdAt > b.createdAt ? a : b), undefined);
-	if (!child) return undefined;
+	if (!child) {
+		throw new Error(
+			`Unknown agent ${JSON.stringify(name)}. agent:// reaches local agents and this thread's own T3 children. ` +
+			"For a parent or sibling, find its thread id with t3_thread_list (includeSubagents: true), then use t3_thread_send with that id.",
+		);
+	}
 	if (candidates.some(t => t.title !== child.title || (t.createdAt === child.createdAt && t.threadId !== child.threadId))) {
 		throw new Error(`Multiple T3 children match "${name}". Use t3_thread_send with the thread id.`);
 	}

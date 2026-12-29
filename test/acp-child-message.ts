@@ -4,7 +4,7 @@
  *   1. the message reaches the newest child of this thread with that name, under T3's own thread id;
  *   2. a thread of the same name under another parent, and a longer name containing it, get nothing;
  *   3. a send that T3 refuses comes back as an error with T3's reason;
- *   4. a name T3 does not know keeps omp's own "Unknown agent" answer.
+ *   4. a missing local or child name explains how to reach a parent or sibling without sending.
  *
  * No credentials, no paid requests. A few seconds.
  * Usage: bun test/acp-child-message.ts <omp-t3 launcher>
@@ -31,6 +31,7 @@ const thread = (threadId: string, title: string, parentThreadId: string, minute 
 // T3 lists the most recently active thread first, which need not be the newest.
 const threads = [
 	thread("foreign", "PortFix", "someone-else", 3),
+	thread("sibling", "HandsApp", "other-parent"),
 	thread("longer", "PortFixReview", "me"),
 	thread("case", "portfix", "me", 4),
 	thread("thread:command%3Aold", "PortFix", "me", 1),
@@ -98,13 +99,14 @@ const t3 = Bun.serve({
 });
 
 const write = (name: string, content: string) => ({ name: "write", arguments: { path: `agent://${name}`, content } });
-const [sent = "", refused = "", unknown = "", twin = "", local = "", broadcast = "", queued = ""] = await runTools(
+const [sent = "", refused = "", unknown = "", twin = "", local = "", broadcast = "", queued = "", parent = "", sibling = ""] = await runTools(
 	launcher,
 	mkdtempSync(join(tmpdir(), "omp-t3-child-message-")),
 	sessionId => {
 		const local = `acp:${sessionId}`;
 		threads.push(thread("local", local, "me"));
-		return [write("PortFix", "Port the rest."), ...["Stuck", "Nobody", "Twin", encodeURIComponent(local), "all", "Waiting"].map(name => write(name, "Hello?"))];
+		const targets = ["Stuck", "Nobody", "Twin", encodeURIComponent(local), "all", "Waiting", "Main", "HandsApp"];
+		return [write("PortFix", "Port the rest."), ...targets.map(name => write(name, "Hello?"))];
 	},
 	[{ type: "http", name: "t3-code", url: `http://127.0.0.1:${t3.port}/mcp`, headers: [] }],
 );
@@ -119,6 +121,10 @@ finish([
 	[/Delivered/.test(sent) && sent.includes("task-2"), `the answer confirms the delivery and names the new task (${sent})`],
 	[/Thread is read-only/.test(refused) && !/Unknown agent/.test(refused), `a refused send reports T3's reason (${refused})`],
 	[/Unknown agent "Nobody"/.test(unknown), `an unknown name keeps omp's answer (${unknown})`],
+	...[parent, sibling].map(answer => [
+		answer.includes("own T3 children") && answer.includes("t3_thread_list") && answer.includes("t3_thread_send"),
+		`a parent or sibling needs an explicit thread id (${answer})`,
+	] as const),
 	[/Multiple T3 children/.test(twin), `an ambiguous creation time never picks an arbitrary child (${twin})`],
 	[/yourself/.test(local), `a local recipient keeps precedence over the same T3 name (${local})`],
 	[/broadcast/i.test(broadcast), `agent://all uses the local broadcast (${broadcast})`],
