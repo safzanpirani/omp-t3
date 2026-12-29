@@ -373,6 +373,19 @@ index 62f47bd..0a10437 100644
 +	// Deno without `--allow-read` (and `node --permission`) loads no preload behind a symlink.
 +	return fs.promises.realpath(dir);
  }
+diff --git a/packages/coding-agent/src/exec/tool-command-host.ts b/packages/coding-agent/src/exec/tool-command-host.ts
+index 798d231..b7164a7 100644
+--- a/packages/coding-agent/src/exec/tool-command-host.ts
++++ b/packages/coding-agent/src/exec/tool-command-host.ts
+@@ -108,6 +108,8 @@ async function applyShellCwd(
+ 		if (typeof value === "string" && path.isAbsolute(value)) return;
+ 	}
+ 	if ("mcpServerName" in tool && typeof tool.mcpServerName === "string") return;
++	// LSP status reports the session's servers. It never resolves an omitted file.
++	if (tool.name === "lsp" && args.action === "status" && args.file === undefined) return;
+ 	const found = cwdRelativePathArgument(args, properties);
+ 	if (found !== undefined && (await shellCwdDiffers(shellCwd, sessionCwd))) return found;
+ }
 diff --git a/packages/coding-agent/src/internal-urls/agent-protocol.ts b/packages/coding-agent/src/internal-urls/agent-protocol.ts
 index 041878a..c8a7bbb 100644
 --- a/packages/coding-agent/src/internal-urls/agent-protocol.ts
@@ -402,6 +415,19 @@ index 041878a..c8a7bbb 100644
  		const toLabel = remote ? agentMesh()?.label(pid.address) : undefined;
  		const message = result.details;
  		return {
+diff --git a/packages/coding-agent/src/lsp/tool.ts b/packages/coding-agent/src/lsp/tool.ts
+index 7334828..ace1172 100644
+--- a/packages/coding-agent/src/lsp/tool.ts
++++ b/packages/coding-agent/src/lsp/tool.ts
+@@ -498,7 +498,7 @@ export class LspTool implements AgentTool<typeof lspSchema, LspToolDetails, Them
+ 				if (matched) startedByConfigName.set(name, matched);
+ 			}
+ 
+-			const lines: string[] = [];
++			const lines = [`LSP session directory: ${this.session.cwd}`];
+ 			if (configuredNames.length === 0) {
+ 				lines.push("No language servers configured for this project");
+ 			} else {
 diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
 index b7ece5b..5f14bb7 100644
 --- a/packages/coding-agent/src/modes/acp/acp-agent.ts
