@@ -51,6 +51,10 @@ export const embeddedAddon = {
 };
 `;
 
+// The legacy extension modules list every pi-natives export. Since omp 19.8.16 two of them are the
+// WebAssembly build, which imports @emnapi/* packages that only the monorepo installs.
+for (const name of ["wasm.js", "browser.js"]) files[path.join(nativeDir, name)] = "export {};\n";
+
 // Browser relay extension, as scripts/embed-relay-extension.ts embeds it.
 const relayDir = fs.realpathSync(path.join(pkg, "src", "tools", "browser", "relay"));
 const relayText = fs.readFileSync(path.join(relayDir, "extension.generated.json"), "utf8");
