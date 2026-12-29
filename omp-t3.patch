@@ -1,5 +1,5 @@
 diff --git a/packages/coding-agent/src/commit/selective/draft.ts b/packages/coding-agent/src/commit/selective/draft.ts
-index ee9ab7e..6636c75 100644
+index ee9ab7e..61987e3 100644
 --- a/packages/coding-agent/src/commit/selective/draft.ts
 +++ b/packages/coding-agent/src/commit/selective/draft.ts
 @@ -18,6 +18,7 @@ import * as path from "node:path";
@@ -44,16 +44,19 @@ index ee9ab7e..6636c75 100644
  	for (const record of records) {
  		if (!parents.has(record.agent) || record.parent !== undefined) parents.set(record.agent, record.parent);
 diff --git a/packages/coding-agent/src/commit/selective/journal.ts b/packages/coding-agent/src/commit/selective/journal.ts
+index 814c257..616faec 100644
 --- a/packages/coding-agent/src/commit/selective/journal.ts
 +++ b/packages/coding-agent/src/commit/selective/journal.ts
-@@ -21,5 +21,6 @@ import * as path from "node:path";
+@@ -21,6 +21,7 @@ import * as path from "node:path";
  import type { ShellFileChange } from "@oh-my-pi/pi-natives";
  import { isEnoent, logger, parseJsonlLenient } from "@oh-my-pi/pi-utils";
  import { CHANGE_BLOBS_DIR, CHANGE_JOURNAL_FILE } from "../../session/artifacts-dir-entries";
 +import { readSessionHeaderPrefix } from "../../session/session-header-id";
  import { changedRegionsWithin, fromLines, toLines } from "./attribution";
  
-@@ -59,5 +60,7 @@
+ /** Larger snapshots are not stored; their record leaves the path without replayable history. */
+@@ -58,6 +59,8 @@ type StoredDelta = LineDelta | string;
+  */
  export interface ChangeRecord extends JournalAgent {
  	type: "change";
 +	/** Original session artifact directory name. Forks copy changes.jsonl alongside other artifacts. */
@@ -69,7 +72,9 @@ diff --git a/packages/coding-agent/src/commit/selective/journal.ts b/packages/co
  				at,
  				agent: input.agent,
  				parent: input.parent,
-@@ -259,6 +263,13 @@ export class ChangeJournal {
+@@ -257,8 +261,15 @@ export class ChangeJournal {
+ 			throw error;
+ 		}
  		// Skip torn lines and the commit records written by older versions.
 -		return parseJsonlLenient<ChangeRecord | null>(text).filter(
 -			(record): record is ChangeRecord => record?.type === "change",
@@ -86,13 +91,13 @@ diff --git a/packages/coding-agent/src/commit/selective/journal.ts b/packages/co
  	}
  
 diff --git a/packages/coding-agent/src/commit/selective/prelude.py b/packages/coding-agent/src/commit/selective/prelude.py
-index abfc9e5..42e12d1 100644
+index d48119f..6f4ffc0 100644
 --- a/packages/coding-agent/src/commit/selective/prelude.py
 +++ b/packages/coding-agent/src/commit/selective/prelude.py
-@@ -1,4 +1,35 @@
+@@ -1,5 +1,35 @@
  def _make_commit():
 +    import functools
-+    import os
+     import os
 +
 +    # Calls that change a draft or commit it, made but not started: their `await` is missing.
 +    unstarted = {}
@@ -125,7 +130,7 @@ index abfc9e5..42e12d1 100644
      async def _call(action, params):
          response = await _omp_prelude(
              "commit",
-@@ -54,6 +85,7 @@ def _make_commit():
+@@ -55,6 +85,7 @@ def _make_commit():
              text, _ = await self._run("show", {"path": path}, silent)
              return _quiet(text)
  
@@ -133,7 +138,7 @@ index abfc9e5..42e12d1 100644
          async def take(self, path=None, *units, grep=None, silent=False):
              _, details = await self._run(
                  "take", {"path": path, "units": _units(units), "grep": grep}, silent
-@@ -61,6 +93,7 @@ def _make_commit():
+@@ -62,6 +93,7 @@ def _make_commit():
              self._summary = details["summary"]
              return _quiet(self)
  
@@ -141,7 +146,7 @@ index abfc9e5..42e12d1 100644
          async def drop(self, path=None, *units, grep=None, silent=False):
              _, details = await self._run(
                  "drop", {"path": path, "units": _units(units), "grep": grep}, silent
-@@ -68,16 +101,19 @@ def _make_commit():
+@@ -69,16 +101,19 @@ def _make_commit():
              self._summary = details["summary"]
              return _quiet(self)
  
@@ -161,7 +166,7 @@ index abfc9e5..42e12d1 100644
          async def commit(
              self,
              subject,
-@@ -89,6 +125,7 @@ def _make_commit():
+@@ -90,6 +125,7 @@ def _make_commit():
              allow_empty=False,
              silent=False,
          ):
@@ -169,14 +174,19 @@ index abfc9e5..42e12d1 100644
              if isinstance(fixes, (int, str)):
                  fixes = [fixes]
              _, details = await self._run(
-@@ -117,7 +154,9 @@ def _make_commit():
+@@ -118,11 +154,14 @@ def _make_commit():
              return "commit"
  
          async def draft(self, agents=None, *, repo=None, silent=False):
--            text, details = await _call("draft", {"agents": agents, "repo": repo})
 +            _refuse_unstarted()
+             try:
+                 process_cwd = os.getcwd()
+             except OSError:
+                 process_cwd = None  # Deleted: no repository there.
+-            text, details = await _call("draft", {"agents": agents, "repo": repo, "processCwd": process_cwd})
 +            # Every cell starts in the session cwd: another directory is one this cell chose.
-+            text, details = await _call("draft", {"agents": agents, "repo": os.getcwd() if repo is None else repo})
++            target = process_cwd if repo is None else repo
++            text, details = await _call("draft", {"agents": agents, "repo": target, "processCwd": process_cwd})
              if not silent and text:
                  print(text)
              return _quiet(_Draft(details, text))
@@ -245,7 +255,7 @@ index 192f0e2..1719c99 100644
 +	if (!process.versions.deno && process.env.PI_TOUCH_SOCK) require("./_omp_touch.cjs").install();
 +} catch {}
 diff --git a/packages/coding-agent/src/eval/touch-hook/_omp_touch.cjs b/packages/coding-agent/src/eval/touch-hook/_omp_touch.cjs
-index c7ec7ea..389a150 100644
+index 998f689..b7c0876 100644
 --- a/packages/coding-agent/src/eval/touch-hook/_omp_touch.cjs
 +++ b/packages/coding-agent/src/eval/touch-hook/_omp_touch.cjs
 @@ -14,7 +14,7 @@
@@ -258,7 +268,7 @@ index c7ec7ea..389a150 100644
   *
   * Node updates `node:fs`'s ESM exports to the wrappers. Bun's builtin ESM namespace is a snapshot
 diff --git a/packages/coding-agent/src/eval/touch-hook/env.ts b/packages/coding-agent/src/eval/touch-hook/env.ts
-index f264602..18989b4 100644
+index 330530e..1a7d768 100644
 --- a/packages/coding-agent/src/eval/touch-hook/env.ts
 +++ b/packages/coding-agent/src/eval/touch-hook/env.ts
 @@ -4,7 +4,7 @@
@@ -268,46 +278,49 @@ index f264602..18989b4 100644
 - * `PYTHONPATH`, `NODE_OPTIONS` and `BUN_OPTIONS`. Each client reads {@link TOUCH_SOCK_ENV},
 + * `PYTHONPATH`, `NODE_OPTIONS` and `BUN_INSPECT_PRELOAD`. Each client reads {@link TOUCH_SOCK_ENV},
   * {@link TOUCH_ID_ENV} and {@link TOUCH_SYNC_ENV} at every change. The embedded shell applies the
-  * same contract to the programs it launches
+  * same contract to the programs it launches, with the hook {@link TOUCH_HOOK_ENV} names
   * (`crates/shell/src/host/touch.rs`).
-@@ -58,8 +58,13 @@ function nodePreloads(options: string, file: string): string {
+@@ -60,9 +60,14 @@ function nodePreloads(options: string, file: string | undefined): string {
  
  /**
   * The variables giving the programs a process launches the hook in `hook`: `env`'s `PYTHONPATH`,
 - * `NODE_OPTIONS` and `BUN_OPTIONS` with it added, where it is not already. `BUN_OPTIONS` cannot quote,
-- * so a hook path with whitespace leaves Bun without it.
+- * so a hook path with whitespace leaves Bun without it. An outer omp's hook is taken out; with no
+- * `hook`, that is all.
 + * `NODE_OPTIONS` and `BUN_INSPECT_PRELOAD` with it added, where it is not already.
 + *
 + * Bun gets the preload through `BUN_INSPECT_PRELOAD`, not `BUN_OPTIONS=--preload`: an executable
 + * compiled ahead of time (`bun compile`, Bun 1.5) refuses to start with that flag, and `bun upgrade`
 + * takes it for a package name. Bun loads the variable's one path after the program's own preloads,
 + * and compiled executables ignore it. Someone else's value stays, and ours goes on `BUN_OPTIONS`,
-+ * which cannot quote, so there a hook path with whitespace leaves Bun without it.
++ * which cannot quote, so there a hook path with whitespace leaves Bun without it. An outer omp's hook
++ * is taken out; with no `hook`, that is all.
   */
- export function touchHookEnv(hook: string, env: Readonly<Record<string, string | undefined>>): Record<string, string> {
- 	const vars: Record<string, string> = {};
-@@ -69,11 +74,14 @@ export function touchHookEnv(hook: string, env: Readonly<Record<string, string |
- 	const preload = path.join(hook, TOUCH_PRELOAD);
+ export function touchHookEnv(
+ 	hook: string | undefined,
+@@ -76,11 +81,15 @@ export function touchHookEnv(
+ 	const preload = hook && path.join(hook, TOUCH_PRELOAD);
  	const node = nodePreloads(env.NODE_OPTIONS ?? "", preload);
- 	if (node !== env.NODE_OPTIONS) vars.NODE_OPTIONS = node;
+ 	if (node !== (env.NODE_OPTIONS ?? "")) vars.NODE_OPTIONS = node;
 -	// Bun accepts an unquoted --preload=path. Keep all other flags, including user preloads.
 +	const inspect = env.BUN_INSPECT_PRELOAD;
 +	const free = !inspect || ownedPreload(inspect, preload);
-+	if (free && inspect !== preload) vars.BUN_INSPECT_PRELOAD = preload;
++	// Bun refuses to start with an empty value, so without a `hook` an outer omp's preload stays.
++	if (preload && free && inspect !== preload) vars.BUN_INSPECT_PRELOAD = preload;
 +	// Keep all other flags, including user preloads; drop ours, which older hosts put here.
  	const flags = (env.BUN_OPTIONS?.match(/\S+/g) ?? []).filter(
  		word => !word.startsWith("--preload=") || !ownedPreload(word.slice("--preload=".length), preload),
  	);
--	if (!/\s/.test(preload)) flags.push(`--preload=${preload}`);
-+	if (!free && !/\s/.test(preload)) flags.push(`--preload=${preload}`);
+-	if (preload && !/\s/.test(preload)) flags.push(`--preload=${preload}`);
++	if (preload && !free && !/\s/.test(preload)) flags.push(`--preload=${preload}`);
  	const bun = flags.join(" ");
  	if (bun !== (env.BUN_OPTIONS ?? "")) vars.BUN_OPTIONS = bun;
  	return vars;
 diff --git a/packages/coding-agent/src/eval/touch-hook/stage.ts b/packages/coding-agent/src/eval/touch-hook/stage.ts
-index 62f47bd..779b437 100644
+index 62f47bd..0a10437 100644
 --- a/packages/coding-agent/src/eval/touch-hook/stage.ts
 +++ b/packages/coding-agent/src/eval/touch-hook/stage.ts
-@@ -42,7 +42,7 @@
+@@ -42,7 +42,7 @@ const HOOK_HASH = Bun.hash(JSON.stringify(HOOK_FILES)).toString(36);
  export async function touchHookDir(): Promise<string> {
  	const dir = path.join(getAgentCacheDir(), "touch-hook", HOOK_HASH);
  	// `BUN_OPTIONS=--preload=<path>` cannot quote a path with whitespace.
@@ -354,10 +367,10 @@ index 041878a..c8a7bbb 100644
  		const message = result.details;
  		return {
 diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
-index 400df63..d4a127e 100644
+index b7ece5b..5f14bb7 100644
 --- a/packages/coding-agent/src/modes/acp/acp-agent.ts
 +++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
-@@ -72,6 +72,7 @@ import {
+@@ -71,6 +71,7 @@ import {
  import { runExtensionCompact } from "../../extensibility/extensions/compact-handler";
  import { getSessionSlashCommands } from "../../extensibility/extensions/get-commands-handler";
  import { parseSkillInvocation } from "../../extensibility/skills";
@@ -365,7 +378,7 @@ index 400df63..d4a127e 100644
  import { PYTHON_KERNEL_CANCEL_BUDGET_MS } from "../../eval/py/kernel";
  import { loadAllMCPConfigs } from "../../mcp/config";
  import { MCPManager } from "../../mcp/manager";
-@@ -134,6 +135,11 @@ import {
+@@ -132,6 +133,11 @@ import {
  	mapAgentSessionEventToAcpSessionUpdates,
  	normalizeReplayToolArguments,
  } from "./acp-event-mapper";
@@ -377,7 +390,7 @@ index 400df63..d4a127e 100644
  import { ACP_TERMINAL_AUTH_FLAG } from "./terminal-auth";
  import { cfgDisabledExtensions, cfgExtensions } from "../../extensibility/settings";
  import {
-@@ -233,9 +239,13 @@ type PromptTurnState = {
+@@ -231,9 +237,13 @@ type PromptTurnState = {
  	abortController: AbortController;
  	cancelRequested: boolean;
  	settled: boolean;
@@ -391,7 +404,7 @@ index 400df63..d4a127e 100644
  	/**
  	 * Delivery of streamed assistant `error` chunks this turn (the mapper
  	 * surfaces them as `agent_message_chunk`s). Resolves `true` once at least
-@@ -412,7 +422,12 @@ function steeringQueueFromMeta(meta: unknown): "steering" | "followUp" {
+@@ -410,7 +420,12 @@ function steeringQueueFromMeta(meta: unknown): "steering" | "followUp" {
  }
  
  type AcpLifetimeNotification = {
@@ -405,7 +418,7 @@ index 400df63..d4a127e 100644
  	params: Record<string, unknown>;
  };
  
-@@ -453,6 +468,8 @@ type ManagedSessionRecord = {
+@@ -451,6 +466,8 @@ type ManagedSessionRecord = {
  	lifetimeUnsubscribe: (() => void) | undefined;
  	commandMetadataUnsubscribe: (() => void) | undefined;
  	lifetimeUpdatesReady: boolean;
@@ -414,7 +427,7 @@ index 400df63..d4a127e 100644
  	pendingLifetimeNotifications: AcpLifetimeNotification[] | undefined;
  	closedError: RequestError | undefined;
  	extensionUserMessageTasks: Set<Promise<void>>;
-@@ -1117,7 +1134,8 @@ export class AcpAgent implements Agent {
+@@ -1115,7 +1132,8 @@ export class AcpAgent implements Agent {
  		return {
  			protocolVersion: PROTOCOL_VERSION,
  			agentInfo: {
@@ -424,7 +437,7 @@ index 400df63..d4a127e 100644
  				title: "omp",
  				version: VERSION,
  			},
-@@ -1134,7 +1152,7 @@ export class AcpAgent implements Agent {
+@@ -1132,7 +1150,7 @@ export class AcpAgent implements Agent {
  				},
  				sessionCapabilities: {
  					list: {},
@@ -433,7 +446,7 @@ index 400df63..d4a127e 100644
  					resume: {},
  					close: {},
  				},
-@@ -1350,6 +1368,7 @@ export class AcpAgent implements Agent {
+@@ -1348,6 +1366,7 @@ export class AcpAgent implements Agent {
  				const pendingPrompt = Promise.withResolvers<PromptResponse>();
  				record.promptTurn = {
  					abortController: new AbortController(),
@@ -441,7 +454,7 @@ index 400df63..d4a127e 100644
  					cancelRequested: false,
  					settled: false,
  					settlementHandler: undefined,
-@@ -1394,7 +1413,9 @@ export class AcpAgent implements Agent {
+@@ -1392,7 +1411,9 @@ export class AcpAgent implements Agent {
  				// failure for the wire instead of letting transport.ts wrap it as a generic
  				// -32603 internal error.
  				const owningTurn = record.promptTurn;
@@ -452,7 +465,7 @@ index 400df63..d4a127e 100644
  					if (!this.#ownsSettlement(record, owningTurn)) {
  						logger.debug("ACP prompt run rejected after cancel/supersede", { error });
  						return;
-@@ -1925,10 +1946,25 @@ export class AcpAgent implements Agent {
+@@ -1927,10 +1948,25 @@ export class AcpAgent implements Agent {
  			throw RequestError.invalidParams({ method: SESSION_STEERING_METHOD }, "prompt is empty");
  		}
  		const queue = steeringQueueFromMeta(params._meta);
@@ -479,7 +492,7 @@ index 400df63..d4a127e 100644
  				// Not admitted only when no client prompt owns the turn:
  				// idle (nothing to inject into — the host resubmits
  				// through `session/prompt` as a fresh turn), an autonomous
-@@ -2039,27 +2075,43 @@ export class AcpAgent implements Agent {
+@@ -2041,27 +2077,43 @@ export class AcpAgent implements Agent {
  	}
  
  	async #forkManagedSession(params: ForkSessionRequest): Promise<ManagedSessionRecord> {
@@ -533,7 +546,7 @@ index 400df63..d4a127e 100644
  	}
  
  	async #openStoredSession(
-@@ -2100,11 +2152,13 @@ export class AcpAgent implements Agent {
+@@ -2102,11 +2154,13 @@ export class AcpAgent implements Agent {
  				logger.warn("ACP terminal output update failed", { toolCallId: update.toolCallId, error });
  			});
  		});
@@ -550,7 +563,7 @@ index 400df63..d4a127e 100644
  			isToolCallPublished(toolCallId, toolName, customWireName, emittedName) {
  				const entry = record.promptTurn?.publishedToolCalls.get(toolCallId);
  				return entry && (entry.name === toolName || entry.name === customWireName || entry.name === emittedName)
-@@ -2116,6 +2170,7 @@ export class AcpAgent implements Agent {
+@@ -2118,6 +2172,7 @@ export class AcpAgent implements Agent {
  			},
  			get deferAgentInitiatedTurns() {
  				const promptTurn = record.promptTurn;
@@ -558,7 +571,7 @@ index 400df63..d4a127e 100644
  				return !promptTurn || promptTurn.settled || promptTurn.cancelRequested;
  			},
  		});
-@@ -2126,8 +2181,63 @@ export class AcpAgent implements Agent {
+@@ -2128,8 +2183,63 @@ export class AcpAgent implements Agent {
  		try {
  			const unsubscribeEvents = session.subscribe(event => {
  				this.#handleLifetimeEvent(record, event);
@@ -623,7 +636,7 @@ index 400df63..d4a127e 100644
  			await this.#configureExtensions(record);
  			await this.#configureMcpServers(record, mcpServers);
  			this.#sessions.set(record.protocolSessionId, record);
-@@ -2278,10 +2388,10 @@ export class AcpAgent implements Agent {
+@@ -2280,10 +2390,10 @@ export class AcpAgent implements Agent {
  		);
  	}
  
@@ -636,7 +649,7 @@ index 400df63..d4a127e 100644
  				throw new Error(`ACP session fork is unavailable while a prompt is in progress: ${sessionId}`);
  			}
  			await loaded.session.sessionManager.flush();
-@@ -2309,12 +2419,14 @@ export class AcpAgent implements Agent {
+@@ -2311,12 +2421,14 @@ export class AcpAgent implements Agent {
  			return;
  		}
  
@@ -653,7 +666,7 @@ index 400df63..d4a127e 100644
  			record.toolArgsById.set(event.toolCallId, event.args);
  		}
  
-@@ -2332,13 +2444,16 @@ export class AcpAgent implements Agent {
+@@ -2334,13 +2446,16 @@ export class AcpAgent implements Agent {
  			event.type === "message_update" &&
  			event.message.role === "assistant" &&
  			event.assistantMessageEvent.type === "error";
@@ -677,7 +690,7 @@ index 400df63..d4a127e 100644
  			if (!this.#canDeliver(record, promptTurn)) return;
  			if (notification.update.sessionUpdate === "tool_call") {
  				record.openToolCallIds.add(notification.update.toolCallId);
-@@ -2371,7 +2486,7 @@ export class AcpAgent implements Agent {
+@@ -2373,7 +2488,7 @@ export class AcpAgent implements Agent {
  			await delivery;
  		}
  		if (!this.#canDeliver(record, promptTurn)) return;
@@ -686,7 +699,7 @@ index 400df63..d4a127e 100644
  			record.toolArgsById.delete(event.toolCallId);
  		}
  		this.#clearLiveAssistantMessageAfterEvent(record, event);
-@@ -2567,6 +2682,9 @@ export class AcpAgent implements Agent {
+@@ -2569,6 +2684,9 @@ export class AcpAgent implements Agent {
  			promptTurn.reject(error);
  			return;
  		}
@@ -696,7 +709,7 @@ index 400df63..d4a127e 100644
  		promptTurn.resolve(response ?? { stopReason: "end_turn" });
  	}
  
-@@ -3107,7 +3225,11 @@ export class AcpAgent implements Agent {
+@@ -3109,7 +3227,11 @@ export class AcpAgent implements Agent {
  	}
  
  	async #buildAvailableCommands(session: AgentSession): Promise<AvailableCommand[]> {
@@ -750,7 +763,7 @@ index bf1a586..6d75fe8 100644
   * What a client shows of a displayed custom message. Its content addresses the model; a finished
   * background job becomes one line per job, since its output is on the call's own card or in the
 diff --git a/packages/coding-agent/src/modes/controllers/composer-prediction-controller.ts b/packages/coding-agent/src/modes/controllers/composer-prediction-controller.ts
-index b76ef9b..b231827 100644
+index ae10a1b..57913ec 100644
 --- a/packages/coding-agent/src/modes/controllers/composer-prediction-controller.ts
 +++ b/packages/coding-agent/src/modes/controllers/composer-prediction-controller.ts
 @@ -80,15 +80,18 @@ export class ComposerPredictionController {
@@ -782,15 +795,15 @@ index b76ef9b..b231827 100644
  	}
  
 diff --git a/packages/coding-agent/src/prompts/tools/commit.md b/packages/coding-agent/src/prompts/tools/commit.md
-index b3dac98..7942b37 100644
+index abd6799..4b06a5d 100644
 --- a/packages/coding-agent/src/prompts/tools/commit.md
 +++ b/packages/coding-agent/src/prompts/tools/commit.md
 @@ -6,7 +6,7 @@ The `commit` object exists in JavaScript and Python Eval; it is not a standalone
  - `commit.draft()` attributes every changed line (HEAD → worktree) to the agent that wrote it and preselects the in-scope lines. Recorded: whatever your tools, shell commands and eval cells write, including Python, Node or Bun programs they start (text files ≤4 MiB that git does not ignore).
  - Unrecorded: other programs (native formatters, codegen, `git`, `cargo`, `bun install`, other-language scripts) and the user's own edits; NEVER preselected. `take` what programs you ran wrote: whole files under Unrecorded, lines in a file you edited as `left out: unrecorded`, your lines rewritten by a formatter under Review.
  - `agents`: omitted → you plus your subagents; `"self"` → your own edits only; `"ParserFix"` or `["ParserFix", "DocsWriter"]` → those subagents and theirs; `"*"` → every agent of the session.
--- `repo`: omitted → the repository of the session cwd; a cwd-relative path into another checkout → that repository, e.g. `commit.draft(repo="../other")`.
-+- `repo`: omitted → the repository of the session cwd, or in Python of the directory the cell moved to with `os.chdir`; a path relative to the session cwd into another checkout → that repository, e.g. `commit.draft(repo="../other")`.
+-- `repo`: omitted → the repository of the session cwd; a cwd-relative path into another checkout → that repository, e.g. `commit.draft(repo="../other")`. After `chdir` into another repository, pass an absolute `repo`: an omitted or ambiguous one is refused.
++- `repo`: omitted → the repository of the session cwd, or in Python of the directory the cell moved to with `os.chdir`; a path relative to the session cwd into another checkout → that repository, e.g. `commit.draft(repo="../other")`. After `chdir` into another repository in JavaScript, pass an absolute `repo`: an omitted or ambiguous one is refused.
  - Summary: Selected (`✓` whole file, `◐` part), Review (`?`), out-of-scope agents, Left out (`·`, deselected in-scope edits), Unrecorded (`·`).
  - `show(path=None)` lists hunks. Each run of change lines is headed by its unit id (`3b` = hunk 3, unit b; a unit is one actor's lines in a hunk), a mark (`✓` selected, `?` review, `·` left out), and its owner. No path → every partial or review file.
  - `take(path=None, *units, grep=None)` / `drop(…)`: `path` is exact, a glob (`packages/tui/**`), or a unique suffix (`CHANGELOG.md`). No units → the whole file; an exact path or suffix refuses when that adds `pre-existing` or out-of-scope agents' lines: take the named units or use `grep`. `grep` → every unit with a matching line, across all files unless `path` is given. `take("**")` selects everything, the user's own work included.
@@ -849,10 +862,10 @@ index da0ca58..e38e8fe 100644
  		loopSignal?.removeEventListener("abort", trySupersede);
  		arrivalSignal.removeEventListener("abort", trySupersede);
 diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
-index d67586e..d02fdaf 100644
+index 612e907..b266bdf 100644
 --- a/packages/coding-agent/src/session/agent-session.ts
 +++ b/packages/coding-agent/src/session/agent-session.ts
-@@ -708,6 +708,7 @@ import {
+@@ -722,6 +722,7 @@ import {
  } from "./session-tools";
  import { resolveWebsocketPreference } from "./settings-stream-fn";
  import { ToolChoiceQueue } from "./tool-choice-queue";
@@ -860,7 +873,7 @@ index d67586e..d02fdaf 100644
  import { planTurnPersistence, sameMessageContent, sessionMessagePersistenceKey } from "./turn-persistence";
  import { type TextOutputSink, TurnRecovery, type TurnRecoveryHost } from "./turn-recovery";
  import { type IdleDelivery, YieldQueue, yieldQueueStaleMessage } from "./yield-queue";
-@@ -1595,6 +1596,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -1676,6 +1677,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  	#promptDropped: ((prompt: DroppedPrompt) => void) | undefined;
  	#titleGenerationAbortController = new AbortController();
  	#toolChoiceQueue = new ToolChoiceQueue();
@@ -868,7 +881,7 @@ index d67586e..d02fdaf 100644
  
  	readonly #bash: BashRunner;
  
-@@ -4370,6 +4372,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -4463,6 +4465,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  	nextToolChoiceDirective(): ToolChoiceDirective | undefined {
  		const hard = this.#nextHardToolChoice();
  		if (hard !== undefined) return hard;
@@ -877,7 +890,7 @@ index d67586e..d02fdaf 100644
  		const head = this.#toolChoiceQueue.peekPendingHead();
  		if (head !== undefined) {
  			const toolCommands = this.#tools.activeToolCommands;
-@@ -6145,6 +6149,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -6258,6 +6262,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		// A fresh run supersedes the previously settled (and pruned) refusal
  		// turn: state-based lookups take over again.
  		if (event.type === "agent_start") {
@@ -885,7 +898,7 @@ index d67586e..d02fdaf 100644
  			this.#activeAgentPromptGeneration = eventPromptGeneration;
  			// A run resumed from an unpaired assistant tail (retry of a failed tool
  			// batch) executes that turn's calls without a new message_end.
-@@ -6163,6 +6168,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -6276,6 +6281,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		// This must happen before event fan-out awaits: streamed tool-call deltas
  		// can otherwise queue validation that a delayed turn-start reset erases.
  		if (event.type === "turn_start") this.#streamingEditGuard.reset();
@@ -894,7 +907,7 @@ index d67586e..d02fdaf 100644
  		// Step the mid-run todo counter synchronously, BEFORE any await in this
  		// handler. The agent loop's next-turn `getAsideMessages` poll can run
  		// before queued microtasks drain, so `#takeMidRunTodoNudge` MUST see the
-@@ -13139,6 +13146,32 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -13444,6 +13451,32 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		});
  	}
  
@@ -927,7 +940,7 @@ index d67586e..d02fdaf 100644
  	/**
  	 * Hold steer, follow-up and IRC wake turns across a teardown. Mode exits
  	 * resume queued input with the restored tools; a rewind discards it.
-@@ -13230,6 +13263,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -13535,6 +13568,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  				images,
  				audios: options?.audios,
  			}));
@@ -936,7 +949,7 @@ index d67586e..d02fdaf 100644
  		const richText = input.richText;
  		const notice =
  			!options?.preparedInput && attribution === "user"
-@@ -15926,7 +15961,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -16246,7 +16281,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		const content = message.content
  			.slice(0, keepPart + 1)
  			.filter(part => part.type !== "toolCall" || results.has(part.id));
@@ -1067,7 +1080,7 @@ index 2cef4b4..5772edb 100644
  
  	#onRecapDue(): void {
 diff --git a/packages/coding-agent/src/task/index.ts b/packages/coding-agent/src/task/index.ts
-index 3b51677..bf4de60 100644
+index 2222104..cfd9598 100644
 --- a/packages/coding-agent/src/task/index.ts
 +++ b/packages/coding-agent/src/task/index.ts
 @@ -40,6 +40,7 @@ import { hasWaitTool } from "../tools/wait";
@@ -1096,10 +1109,10 @@ index 3b51677..bf4de60 100644
  
  		// Execution mode is per item: an item whose agent type declares
 diff --git a/packages/coding-agent/src/tools/bash.ts b/packages/coding-agent/src/tools/bash.ts
-index 9a91b50..8f1a10f 100644
+index 2507483..6135c5d 100644
 --- a/packages/coding-agent/src/tools/bash.ts
 +++ b/packages/coding-agent/src/tools/bash.ts
-@@ -107,6 +107,7 @@ import {
+@@ -108,6 +108,7 @@ import {
  	tokenizeShellSegments,
  	withoutLeadingEnvironmentAssignments,
  } from "./shell-tokenize";
@@ -1107,7 +1120,7 @@ index 9a91b50..8f1a10f 100644
  import { ToolAbortError } from "./tool-errors";
  import { ToolError } from "./tool-errors";
  import { toolResult } from "./tool-result";
-@@ -1427,7 +1428,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
+@@ -1442,7 +1443,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
  		}
  		if (options.notices) {
  			for (const notice of options.notices) {
@@ -1116,7 +1129,7 @@ index 9a91b50..8f1a10f 100644
  			}
  		}
  		if ("exited" in result && result.exited) notices.push(ENDED_BY_EXIT_NOTICE);
-@@ -1449,6 +1450,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
+@@ -1464,6 +1465,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
  		if (notices.length > 0) outputLines.push("", ...notices);
  		// Shaped output already leads with its exit status.
  		if (failedExit && !shaped?.text?.startsWith("[exit code ")) outputLines.push("", formatExitCodeNotice(exitCode));
@@ -1124,7 +1137,7 @@ index 9a91b50..8f1a10f 100644
  		const outputText = outputLines.join("\n");
  
  		// Timeouts are not failures — the command ran its course. Return an error
-@@ -2108,6 +2110,8 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
+@@ -2127,6 +2129,8 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
  			}
  		}
  
