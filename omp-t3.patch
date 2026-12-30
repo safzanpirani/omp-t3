@@ -1025,6 +1025,32 @@ index 1f564d1..7513479 100644
  		let leafId = this.sessionManager.appendMessageToBranch(
  			{ ...rest, content, stopReason: content.at(-1)?.type === "toolCall" ? "toolUse" : "stop" },
  			this.sessionManager.getEntry(entryId)!.parentId,
+diff --git a/packages/coding-agent/src/session/compaction/idle-gate.ts b/packages/coding-agent/src/session/compaction/idle-gate.ts
+index e093418..9af4030 100644
+--- a/packages/coding-agent/src/session/compaction/idle-gate.ts
++++ b/packages/coding-agent/src/session/compaction/idle-gate.ts
+@@ -113,8 +113,12 @@ export function evaluateIdleCompactionGate(input: IdleCompactionGateInput): Idle
+ 	}
+ 
+ 	if (!input.isUserTurn) return { shouldRun: false, reason: "not-user-turn" };
+-	if (plan.coldResumeMethods.length === 0) return { shouldRun: false, reason: "no-eligible-methods" };
+ 	const cache = input.promptCacheStatus;
++	let methods = plan.coldResumeMethods;
++	// omp-t3: the idle timer never ran when T3 closed the session early or background work kept it waiting.
++	// The next request then pays for the whole history anyway, so the warm-prefix method runs before it.
++	if (methods.length === 0 && !switched && cache?.reason?.kind === "expired") methods = plan.warmPrefixMethods;
++	if (methods.length === 0) return { shouldRun: false, reason: "no-eligible-methods" };
+ 	// Transcript inference knows the reply's provider/model, not its routed upstream. Only a
+ 	// confirmed destination entry can veto a one-shot switch; ordinary resumes trust either.
+ 	// That entry ends where the target last ran: turns other models added since are uncached, and
+@@ -135,7 +139,6 @@ export function evaluateIdleCompactionGate(input: IdleCompactionGateInput): Idle
+ 	} else {
+ 		return { shouldRun: false, reason: "below-timeout" };
+ 	}
+-	let methods = plan.coldResumeMethods;
+ 	const untrimmed = methods.filter(method => method !== "shake" && method !== "spotlight");
+ 	if (untrimmed.length < methods.length && input.trimPaysOff?.(contextTokens) === false) methods = untrimmed;
+ 	if (methods.length === 0) return { shouldRun: false, reason: "low-savings" };
 diff --git a/packages/coding-agent/src/session/idle-maintenance.ts b/packages/coding-agent/src/session/idle-maintenance.ts
 index 2cef4b4..5772edb 100644
 --- a/packages/coding-agent/src/session/idle-maintenance.ts
@@ -1142,6 +1168,39 @@ index 2cef4b4..5772edb 100644
  	}
  
  	#onRecapDue(): void {
+diff --git a/packages/coding-agent/src/session/session-maintenance.ts b/packages/coding-agent/src/session/session-maintenance.ts
+index 6d9952d..8996200 100644
+--- a/packages/coding-agent/src/session/session-maintenance.ts
++++ b/packages/coding-agent/src/session/session-maintenance.ts
+@@ -7951,7 +7951,17 @@ export class SessionMaintenance {
+ 						? candidate => canUseLiveProviderNativeCompaction(candidate, liveModel, effectiveSettings)
+ 						: undefined,
+ 				);
+-				const retrySettings = cfgRetry.get(this.#host.settings);
++				const configuredRetry = cfgRetry.get(this.#host.settings);
++				// omp-t3: a pass before a returning prompt has someone waiting for the answer: one short retry at most.
++				const retrySettings =
++					options.idleTrigger === "cold-resume"
++						? {
++								...configuredRetry,
++								maxRetries: Math.min(configuredRetry.maxRetries, 1),
++								maxDelayMs: 5_000,
++								waitForUsageReset: false,
++							}
++						: configuredRetry;
+ 				const telemetry = resolveTelemetry(this.#host.agent.telemetry, this.#host.sessionId());
+ 				let compactResult: CompactionResult | undefined;
+ 				let lastError: unknown;
+@@ -8020,7 +8030,8 @@ export class SessionMaintenance {
+ 										const stream = await this.#host.sideStreamFn(
+ 											requestModel,
+ 											requestContext,
+-											requestOptions,
++											// omp-t3: the provider's own ten attempts would hold the returning prompt for a minute.
++											options.idleTrigger === "cold-resume" ? { ...requestOptions, maxHttpAttempts: 3 } : requestOptions,
+ 										);
+ 										const message = await stream.result();
+ 										journal?.(message);
 diff --git a/packages/coding-agent/src/task/index.ts b/packages/coding-agent/src/task/index.ts
 index 2222104..cfd9598 100644
 --- a/packages/coding-agent/src/task/index.ts

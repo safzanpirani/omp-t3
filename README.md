@@ -5,7 +5,7 @@ A small layer on top of [omp](https://github.com/can1357/oh-my-pi) for people wh
 1. omp's `task` subagents start as T3 child threads. You can open, steer and resume each child from the T3 desktop, web or phone app, and children outlive the parent's turn.
 2. omp resumes on its own when a background job finishes after its turn ended (an async `bash` job, an `eval` agent, an advisor note). Stock omp keeps that result until your next message when it runs over ACP.
 3. When a model gets stuck repeating the same inspections, the bridge requests a text answer without tools. The model can give its verdict. New prompts restore tool access.
-4. Idle compaction runs over ACP. omp asks T3 to keep a quiet session open until its idle timer has compacted it while the prompt cache is still warm.
+4. Idle compaction runs over ACP. omp asks T3 to keep a quiet session open until its idle timer has compacted it while the prompt cache is still warm. A session that missed the timer is compacted when its next prompt arrives.
 5. A message you send while the agent waits on background work it started reaches the model at once. omp keeps a prompt open until its background jobs end, so stock omp answers such a steer with `promptRequired`, and T3 can only queue the message until the job finishes (you see it queued until you press Stop).
 6. What omp tells the agent on its own (a reminder of an extension, a finished background job) carries a title: every displayed custom message goes out as `user_message_chunk` with `_meta.omp.note`, which is `details.title` or the custom type in words. T3 builds with `displayedNoteTitle` show it as a quiet row; others drop it as before.
 7. `commit.draft()` in a Python eval cell follows `os.chdir`: a cell that moved to another repository drafts that one instead of the session's. After T3 loads a session again, a draft still selects what the agent wrote before. A `take`, `drop`, `only` or `commit` without `await` makes the next draft, diff or commit fail and names the call.
@@ -155,7 +155,10 @@ The bridge also enables idle compaction without the idle recap. A scheduled or r
 
 Stock T3 ignores the notification. The patched T3 build adds a one-minute grace period to the deadline and checks idle sessions every two minutes. A normal 15-minute hold therefore keeps the process for about 16 minutes. T3 can release it later if other work still needs it.
 
-`bun test/acp-steer-paused-run.ts <launcher>` checks the follow-up hold with a local fixture. `bun test/acp-idle-hold.ts <launcher> [model]` disables that window and checks compaction with a live model. The live test costs a cent or two.
+The timer misses a session when T3 closed it early (a settled thread, for example) or when background work kept it waiting. Stock omp then sends the whole history again if `compaction.idleMethodOrder` holds only methods that need a warm cache. This build runs that method before the next prompt, once the cache entry has expired and the context is at least `compaction.idleThresholdTokens`. The prompt waits for it. A failed compaction gets one short retry, then the prompt goes out uncompacted. It does not run after a model switch or when a background job wakes the session. An order with `spotlight`, `shake` or another method that works on a cold cache behaves as in stock omp.
+
+`bun test/acp-steer-paused-run.ts <launcher>` checks the follow-up hold with a local fixture. `bun test/acp-idle-hold.ts <launcher> [model]` disables that window and checks compaction with a live model. `bun test/acp-cold-return.ts <launcher> [model]` checks compaction on return and takes about six minutes. Each live test costs a few cents.
+
 ## Check the patched tools
 
 From the repository root, run these checks against the `omp-t3` launcher. They start temporary ACP sessions with a local model endpoint. The messaging check uses a local T3 stand-in.
