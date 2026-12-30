@@ -925,7 +925,7 @@ index da0ca58..e38e8fe 100644
  		loopSignal?.removeEventListener("abort", trySupersede);
  		arrivalSignal.removeEventListener("abort", trySupersede);
 diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
-index 612e907..b266bdf 100644
+index 1f564d1..7513479 100644
 --- a/packages/coding-agent/src/session/agent-session.ts
 +++ b/packages/coding-agent/src/session/agent-session.ts
 @@ -722,6 +722,7 @@ import {
@@ -944,7 +944,7 @@ index 612e907..b266bdf 100644
  
  	readonly #bash: BashRunner;
  
-@@ -4463,6 +4465,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -4478,6 +4480,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  	nextToolChoiceDirective(): ToolChoiceDirective | undefined {
  		const hard = this.#nextHardToolChoice();
  		if (hard !== undefined) return hard;
@@ -953,7 +953,7 @@ index 612e907..b266bdf 100644
  		const head = this.#toolChoiceQueue.peekPendingHead();
  		if (head !== undefined) {
  			const toolCommands = this.#tools.activeToolCommands;
-@@ -6258,6 +6262,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -6273,6 +6277,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		// A fresh run supersedes the previously settled (and pruned) refusal
  		// turn: state-based lookups take over again.
  		if (event.type === "agent_start") {
@@ -961,7 +961,7 @@ index 612e907..b266bdf 100644
  			this.#activeAgentPromptGeneration = eventPromptGeneration;
  			// A run resumed from an unpaired assistant tail (retry of a failed tool
  			// batch) executes that turn's calls without a new message_end.
-@@ -6276,6 +6281,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -6291,6 +6296,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		// This must happen before event fan-out awaits: streamed tool-call deltas
  		// can otherwise queue validation that a delayed turn-start reset erases.
  		if (event.type === "turn_start") this.#streamingEditGuard.reset();
@@ -970,7 +970,7 @@ index 612e907..b266bdf 100644
  		// Step the mid-run todo counter synchronously, BEFORE any await in this
  		// handler. The agent loop's next-turn `getAsideMessages` poll can run
  		// before queued microtasks drain, so `#takeMidRunTodoNudge` MUST see the
-@@ -13444,6 +13451,32 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -13501,6 +13508,32 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		});
  	}
  
@@ -1003,7 +1003,7 @@ index 612e907..b266bdf 100644
  	/**
  	 * Hold steer, follow-up and IRC wake turns across a teardown. Mode exits
  	 * resume queued input with the restored tools; a rewind discards it.
-@@ -13535,6 +13568,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -13592,6 +13625,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  				images,
  				audios: options?.audios,
  			}));
@@ -1012,7 +1012,7 @@ index 612e907..b266bdf 100644
  		const richText = input.richText;
  		const notice =
  			!options?.preparedInput && attribution === "user"
-@@ -16246,7 +16281,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+@@ -16303,7 +16338,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
  		const content = message.content
  			.slice(0, keepPart + 1)
  			.filter(part => part.type !== "toolCall" || results.has(part.id));
