@@ -15,6 +15,7 @@
 // start: a T3 ACP session opened in 0.54 s instead of 1.10 s on max (omp 19.8.6, 2026-12-21).
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { nativeAddon } from "./t3-natives";
 
 const [rootArg, outArg] = process.argv.slice(2);
 if (!rootArg || !outArg) {
@@ -40,7 +41,7 @@ const platformTag = `${process.platform}-${process.arch}`;
 const addonName = `pi_natives.${platformTag}.node`;
 const nativeDir = fs.realpathSync(path.join(scope, "pi-natives", "native"));
 const nativesVersion: string = JSON.parse(fs.readFileSync(path.join(scope, "pi-natives", "package.json"), "utf8")).version;
-const addon = fs.readFileSync(path.join(scope, `pi-natives-${platformTag}`, addonName));
+const addon = await nativeAddon(path.join(scope, `pi-natives-${platformTag}`, addonName), nativesVersion, platformTag);
 files[path.join(nativeDir, `${addonName}.zst`)] = await Bun.zstdCompress(addon, { level: ZSTD_LEVEL });
 files[path.join(nativeDir, "embedded-addon.js")] = `import zstdPath from ${JSON.stringify(`./${addonName}.zst`)} with { type: "file" };
 

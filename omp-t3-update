@@ -45,7 +45,7 @@ bun_bin="${OMP_T3_BUN:-$(command -v bun || true)}"
 [ -n "$bun_bin" ] || bun_bin="$HOME/.bun/bin/bun"
 [ -x "$bun_bin" ] || die "bun not found"
 command -v patch >/dev/null || die "patch not found"
-for file in omp-t3.patch t3-backend.ts t3-tool-calls.ts t3-image-loop.ts t3-retention.ts t3-fork-point.ts t3-predictions.ts t3-pipe-loss.ts omp-t3-compile.ts; do
+for file in omp-t3.patch t3-backend.ts t3-tool-calls.ts t3-image-loop.ts t3-retention.ts t3-fork-point.ts t3-predictions.ts t3-pipe-loss.ts t3-natives.ts omp-t3-compile.ts; do
   [ -r "$here/$file" ] || die "$file missing next to this script"
 done
 if [ -n "${OMP_T3_ROOT:-}" ]; then root_set=1; else root_set=0; fi
