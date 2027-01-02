@@ -25,6 +25,7 @@ The installer keeps your terminal copy of omp separate. Its `omp-t3` launcher se
 | `omp-t3-update` | Installs omp from npm at a given version, applies the patch, copies the backend, compiles the result, checks that it starts, and writes the launcher. |
 | `t3-natives.ts` | Selects and tests the native addon for the compiler. See [piped input on Apple Silicon](#piped-input-on-apple-silicon) before installing omp 19.9.0 or 19.9.2. |
 | `omp-t3-compile.ts` | Compiles an npm install of omp into one bytecode executable, like omp's release builds. |
+| `t3-delta-check.ts` | Stops the update on a Bun too old for omp's delta tunnel, where every request would upload the whole conversation. |
 | `omp-t3-port` | Ports `omp-t3.patch` to a new omp release by 3-way merge (see After an omp release). |
 | `PATCH_BASE` | The omp version `omp-t3.patch` was made against. |
 | `t3-tool-calls.ts` | Per-call ACP tool ids and late tool updates. Copied into omp as `src/modes/acp/t3-tool-calls.ts`. |

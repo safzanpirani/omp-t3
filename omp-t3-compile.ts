@@ -15,6 +15,7 @@
 // start: a T3 ACP session opened in 0.54 s instead of 1.10 s on max (omp 19.8.6, 2026-12-21).
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { assertDeltaUploads } from "./t3-delta-check";
 import { nativeAddon } from "./t3-natives";
 
 const [rootArg, outArg] = process.argv.slice(2);
@@ -24,6 +25,7 @@ if (!rootArg || !outArg) {
 }
 const root = fs.realpathSync(rootArg);
 const outfile = path.resolve(outArg);
+await assertDeltaUploads(root); // the executable embeds the Bun running this
 const scope = path.join(root, "node_modules", "@oh-my-pi");
 const pkg = path.join(scope, "pi-coding-agent");
 const version: string = JSON.parse(fs.readFileSync(path.join(pkg, "package.json"), "utf8")).version;

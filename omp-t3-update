@@ -45,7 +45,7 @@ bun_bin="${OMP_T3_BUN:-$(command -v bun || true)}"
 [ -n "$bun_bin" ] || bun_bin="$HOME/.bun/bin/bun"
 [ -x "$bun_bin" ] || die "bun not found"
 command -v patch >/dev/null || die "patch not found"
-for file in omp-t3.patch t3-backend.ts t3-tool-calls.ts t3-image-loop.ts t3-retention.ts t3-fork-point.ts t3-predictions.ts t3-pipe-loss.ts t3-natives.ts omp-t3-compile.ts; do
+for file in omp-t3.patch t3-backend.ts t3-tool-calls.ts t3-image-loop.ts t3-retention.ts t3-fork-point.ts t3-predictions.ts t3-pipe-loss.ts t3-natives.ts t3-delta-check.ts omp-t3-compile.ts; do
   [ -r "$here/$file" ] || die "$file missing next to this script"
 done
 if [ -n "${OMP_T3_ROOT:-}" ]; then root_set=1; else root_set=0; fi
@@ -113,6 +113,9 @@ grep -q 'runTaskViaT3' "$pkg/src/task/index.ts" || die "task hook missing from t
 grep -q 'hermes-agent' "$pkg/src/modes/acp/acp-agent.ts" || die "wake change missing from acp-agent.ts"
 grep -q 't3ToolCalls(record)' "$pkg/src/modes/acp/acp-agent.ts" || die "tool-call routing missing from acp-agent.ts"
 grep -q 'cutAtForkPoint(session' "$pkg/src/modes/acp/acp-agent.ts" || die "fork at a step missing from acp-agent.ts"
+
+# The launcher's source fallback runs on the same Bun, so this must stop the update, not just the compile.
+"$bun_bin" "$here/t3-delta-check.ts" "$stage" || die "Bun $("$bun_bin" --version) is too old for omp $version; set OMP_T3_BUN to a newer one"
 
 # Compile the patched tree; the launcher falls back to the source when this fails.
 compiled=false
