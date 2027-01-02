@@ -23,7 +23,7 @@ The installer keeps your terminal copy of omp separate. Its `omp-t3` launcher se
 | `t3-image-loop.ts` | Detects repeated image reads and inspection cycles by content. Copied into `src/session/`. |
 | `t3-pipe-loss.ts` | Marks bash results the native shell may have cut short. Copied into omp as `src/tools/t3-pipe-loss.ts`. |
 | `omp-t3-update` | Installs omp from npm at a given version, applies the patch, copies the backend, compiles the result, checks that it starts, and writes the launcher. |
-| `t3-natives.ts` | The compiler embeds the native addon. On macOS arm64 the stock addons for 19.9.0 and 19.9.2 hang on `echo x \| bun script`. The compiler checks for [the piped input fix](https://github.com/can1357/oh-my-pi/pull/24806). For 19.9.2, place the patched addon in `~/.cache/omp-t3/<sha256>.node` before building. The build checks the digest and tests the pipe. A missing local build falls back to the stock addon and prints a warning if the probe fails. |
+| `t3-natives.ts` | Selects and tests the native addon for the compiler. See [piped input on Apple Silicon](#piped-input-on-apple-silicon) before installing omp 19.9.0 or 19.9.2. |
 | `omp-t3-compile.ts` | Compiles an npm install of omp into one bytecode executable, like omp's release builds. |
 | `omp-t3-port` | Ports `omp-t3.patch` to a new omp release by 3-way merge (see After an omp release). |
 | `PATCH_BASE` | The omp version `omp-t3.patch` was made against. |
@@ -36,6 +36,7 @@ The installer keeps your terminal copy of omp separate. Its `omp-t3` launcher se
 ## Install
 
 You need Bun, `patch`, and T3 Code with its MCP tools enabled for agents (the default).
+On Apple Silicon, check [piped input](#piped-input-on-apple-silicon) for the target version before running the installer.
 
 ```sh
 git clone https://github.com/safzanpirani/omp-t3 ~/omp-t3
@@ -43,7 +44,7 @@ git clone https://github.com/safzanpirani/omp-t3 ~/omp-t3
 ~/omp-t3/omp-t3-update --version "$(cat ~/omp-t3/PATCH_BASE)"  # version targeted by the current patch
 ```
 
-This builds the patched omp in a staging directory, compiles it into one executable, checks that it starts, then installs it as `~/.local/opt/omp-t3/<version>`, points `~/.local/opt/omp-t3/current` at it and writes `~/.local/bin/omp-t3`. A failed build leaves the installed one in place. A throwaway install sets both `OMP_T3_ROOT` (install root) and `OMP_T3_LAUNCHER` (launcher path); setting only one is refused, so a test build cannot touch the live install.
+The installer stages the patched omp, checks that the CLI starts and installs it under `~/.local/opt/omp-t3/<version>`. It points `~/.local/opt/omp-t3/current` at that directory and writes `~/.local/bin/omp-t3`. For a throwaway install, set both `OMP_T3_ROOT` (install root) and `OMP_T3_LAUNCHER` (launcher path). The installer rejects either variable alone.
 
 The compile takes about a minute and adds a file of about 330 MB. The executable opens a T3 session in about half the time the TypeScript source needs: on an M1 Max with omp 19.8.6 an ACP `initialize` plus `session/new` took 0.52 s instead of 1.08 s. `omp-t3-compile.ts` mirrors omp's own `scripts/compile-binary.ts`, which only runs inside the omp monorepo, and takes the native addon, browser relay extension and docs index that the npm packages already ship. The launcher runs `current/omp` and falls back to the source when an install has no executable. If compiling fails, `omp-t3-update` warns and installs the source build; `OMP_T3_COMPILE=0` skips the step. `omp-t3-update --write-launcher` rewrites only the launcher.
 
@@ -176,6 +177,15 @@ done
 Run `omp-t3-update` again. New T3 threads use the new build. Existing threads keep their process until it restarts. You do not need to change the T3 provider configuration for a launcher update. Editing that configuration can restart every session on the provider.
 
 If it exits with code 2, run `./omp-t3-port <new version>`. It downloads the stock sources of the version in `PATCH_BASE` and of the new one, and replays the patch as a 3-way merge in a scratch git repo. A clean merge needs nothing else; otherwise it prints the conflicted files, and you resolve them there. Then `./omp-t3-port --save <new version>` rewrites `omp-t3.patch` and `PATCH_BASE`. While resolving, preserve the task dispatch and speculative launch guards, ACP tool IDs and background continuation, the paused-run steer, and the session's image loop reset, observation and tool-choice hooks. Run `bun test test/`, `bun test/acp-steer-paused-run.ts` against a throwaway install, and smoke-test it before updating the live launcher.
+
+## Piped input on Apple Silicon
+
+The stock macOS arm64 addons for omp 19.9.0 and 19.9.2 can hang when a shell pipes input to Bun. The compiler checks for [the piped input fix](https://github.com/can1357/oh-my-pi/pull/24806) by native package version and platform.
+
+- For 19.9.0 the compiler can download the patched addon and verify its SHA-256.
+- For 19.9.2 the native API changed. Use a matching patched addon in `~/.cache/omp-t3/<sha256>.node`. The `19.9.2 darwin-arm64` entry in [t3-natives.ts](t3-natives.ts) gives the required digest. This version has no automatic download. Renaming the older binary cannot make it compatible.
+
+If the 19.9.2 file is missing, the compiler probes the stock addon and warns on failure. A digest mismatch or a failed probe of the patched file stops compilation. The installer can still fall back to source. Check the installer output for warnings before relying on piped input. A successful `--version` check alone cannot detect this hang.
 
 ## Limits
 
