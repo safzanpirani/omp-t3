@@ -10,8 +10,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-/** `<version> <platform>-<arch>`: a zstd frame and the SHA-256 of the addon in it. */
-const BUILDS: Record<string, { url: string; sha256: string }> = {
+/** Local builds use a pre-seeded cache. Published builds can also fetch a zstd frame. */
+const BUILDS: Record<string, { url?: string; sha256: string }> = {
+	"19.9.2 darwin-arm64": {
+		// v19.9.2 plus the shell fix from c214793338. The native shell API changed since 19.9.0.
+		sha256: "9992bfb95e32eaa23e13fda6a2d3f8cdca16e949dcb881e064ed4c9bbfb208b0",
+	},
 	"19.9.0 darwin-arm64": {
 		url: "https://github.com/safzanpirani/oh-my-pi/releases/download/natives-19.9.0-stdin/pi_natives.darwin-arm64.node.zst",
 		sha256: "8dfdfa666a00f770d1e9a26280064f1a6032b0dc4e8340934a7464541598c6c9",
@@ -37,14 +41,15 @@ export function pipedInputFault(addon: string): string | null {
 /** Puts our build in the place of npm's addon where there is one, and returns the addon to embed. */
 export async function nativeAddon(file: string, version: string, platformTag: string): Promise<Buffer> {
 	const build = BUILDS[`${version} ${platformTag}`];
-	if (!build) {
+	const cache = build && path.join(os.homedir(), ".cache/omp-t3", `${build.sha256}.node`);
+	if (!build || !cache || (!build.url && !fs.existsSync(cache))) {
 		const fault = process.platform === "darwin" ? pipedInputFault(file) : null;
 		if (fault) console.error(`WARNING: omp ${version}: ${fault}, and t3-natives.ts has no fixed addon for it`);
 		return fs.readFileSync(file);
 	}
 	const sha256 = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-	const cache = path.join(os.homedir(), ".cache/omp-t3", `${build.sha256}.node`);
 	if (!fs.existsSync(cache) || sha256(fs.readFileSync(cache)) !== build.sha256) {
+		if (!build.url) throw new Error(`Wrong SHA-256 for ${cache}`);
 		const response = await fetch(build.url);
 		if (!response.ok) throw new Error(`${build.url}: HTTP ${response.status}`);
 		const bytes = await Bun.zstdDecompress(await response.arrayBuffer());

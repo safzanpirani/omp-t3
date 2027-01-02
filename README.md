@@ -23,7 +23,7 @@ The installer keeps your terminal copy of omp separate. Its `omp-t3` launcher se
 | `t3-image-loop.ts` | Detects repeated image reads and inspection cycles by content. Copied into `src/session/`. |
 | `t3-pipe-loss.ts` | Marks bash results the native shell may have cut short. Copied into omp as `src/tools/t3-pipe-loss.ts`. |
 | `omp-t3-update` | Installs omp from npm at a given version, applies the patch, copies the backend, compiles the result, checks that it starts, and writes the launcher. |
-| `t3-natives.ts` | The native addon the executable embeds. On macOS arm64 with omp 19.9.0 it is our build with [can1357/oh-my-pi#24806](https://github.com/can1357/oh-my-pi/pull/24806), because in the published one `echo x \| bun script` hangs. |
+| `t3-natives.ts` | The compiler embeds the native addon. On macOS arm64 the stock addons for 19.9.0 and 19.9.2 hang on `echo x \| bun script`. The compiler checks for [the piped input fix](https://github.com/can1357/oh-my-pi/pull/24806). For 19.9.2, place the patched addon in `~/.cache/omp-t3/<sha256>.node` before building. The build checks the digest and tests the pipe. A missing local build falls back to the stock addon and prints a warning if the probe fails. |
 | `omp-t3-compile.ts` | Compiles an npm install of omp into one bytecode executable, like omp's release builds. |
 | `omp-t3-port` | Ports `omp-t3.patch` to a new omp release by 3-way merge (see After an omp release). |
 | `PATCH_BASE` | The omp version `omp-t3.patch` was made against. |
